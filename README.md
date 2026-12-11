@@ -1,4 +1,5 @@
 <div align="center">
+  <img src="src/ReplyMate/Assets/quick-helper.png" width="96" alt="快捷小助手的卡通小燕图标">
   <h1>快捷小助手</h1>
   <p>一个在 Windows 本地整理常用话术、图片和文件的小工具。</p>
   <p><strong>当前版本：0.2.6-preview.1（源码预览）</strong> · <a href="CHANGELOG.md">查看版本更新记录</a></p>
