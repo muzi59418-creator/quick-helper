@@ -1,0 +1,159 @@
+<Window x:Class="ReplyMate.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+ Title="快捷小助手" Width="390" Height="760" MinWidth="340" MinHeight="600" WindowStyle="None" ResizeMode="CanResize"
+ WindowStartupLocation="Manual" Style="{StaticResource {x:Type Window}}" Background="{DynamicResource RootPaper}" Foreground="{DynamicResource WindowInk}" UseLayoutRounding="True">
+ <shell:WindowChrome.WindowChrome><shell:WindowChrome CaptionHeight="24" ResizeBorderThickness="4" GlassFrameThickness="0" CornerRadius="0"/></shell:WindowChrome.WindowChrome>
+ <Window.Resources>
+  <ResourceDictionary>
+   <ResourceDictionary.MergedDictionaries>
+    <ResourceDictionary>
+        <SolidColorBrush x:Key="PanelBar" Color="#00AF50"/>
+        <SolidColorBrush x:Key="PanelEdge" Color="#00AF50"/>
+        <SolidColorBrush x:Key="RootPaper" Color="White"/>
+        <SolidColorBrush x:Key="WindowInk" Color="#222222"/>
+        <SolidColorBrush x:Key="BarInk" Color="White"/>
+        <SolidColorBrush x:Key="BarHover" Color="#2B8650"/>
+        <SolidColorBrush x:Key="BarHoverInk" Color="White"/>
+        <SolidColorBrush x:Key="ScopeBar" Color="#82C39F"/>
+        <SolidColorBrush x:Key="TargetPaper" Color="#F1F7F2"/>
+        <SolidColorBrush x:Key="CategoryFill" Color="#7DBD87"/>
+        <SolidColorBrush x:Key="CategoryInk" Color="White"/>
+        <SolidColorBrush x:Key="CategoryHover" Color="#4E9D5F"/>
+        <SolidColorBrush x:Key="CategorySelected" Color="#2B8A42"/>
+        <SolidColorBrush x:Key="SelectedTabPaper" Color="White"/>
+        <SolidColorBrush x:Key="SelectedTabInk" Color="DarkGreen"/>
+        <SolidColorBrush x:Key="SelectedScopeInk" Color="Black"/>
+        <SolidColorBrush x:Key="RowSurfaceBrush" Color="White"/>
+        <SolidColorBrush x:Key="RowSelected" Color="#FFFCCA"/>
+        <SolidColorBrush x:Key="ListPaper" Color="White"/>
+        <SolidColorBrush x:Key="RowIcon" Color="#8A8A8A"/>
+        <SolidColorBrush x:Key="RowInk" Color="#171717"/>
+        <SolidColorBrush x:Key="MutedInk" Color="#676767"/>
+        <SolidColorBrush x:Key="PreviewPaper" Color="#F7FAF8"/>
+        <SolidColorBrush x:Key="PreviewEdge" Color="#DCE7E0"/>
+        <SolidColorBrush x:Key="PreviewMetaInk" Color="#607679"/>
+        <SolidColorBrush x:Key="SearchPaper" Color="White"/>
+        <SolidColorBrush x:Key="SearchField" Color="White"/>
+        <SolidColorBrush x:Key="SearchGlyph" Color="#707A7D"/>
+        <SolidColorBrush x:Key="SearchClear" Color="#53605D"/>
+        <SolidColorBrush x:Key="SearchHint" Color="#647476"/>
+        <SolidColorBrush x:Key="ClayOutline" Color="Transparent"/>
+        <CornerRadius x:Key="ClayRadius">0</CornerRadius>
+        <Thickness x:Key="ClayStroke">0</Thickness>
+    </ResourceDictionary>
+   </ResourceDictionary.MergedDictionaries>
+  <Style x:Key="FlatButton" TargetType="Button">
+   <Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{DynamicResource BarInk}"/><Setter Property="BorderThickness" Value="0"/><Setter Property="Padding" Value="7,2"/>
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border x:Name="Surface" CornerRadius="{DynamicResource ClayRadius}" Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource BarHover}"/><Setter Property="Foreground" Value="{DynamicResource BarHoverInk}"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.42"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="IconButton" TargetType="Button" BasedOn="{StaticResource FlatButton}"><Setter Property="FontFamily" Value="Segoe MDL2 Assets"/><Setter Property="Width" Value="27"/><Setter Property="Padding" Value="0"/></Style>
+  <Style x:Key="SidebarCategory" TargetType="ToggleButton">
+   <Setter Property="Margin" Value="0,0,3,3"/><Setter Property="Padding" Value="7,3"/><Setter Property="Background" Value="{DynamicResource CategoryFill}"/><Setter Property="Foreground" Value="{DynamicResource CategoryInk}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="MaxWidth" Value="170"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToggleButton">
+    <Border x:Name="TabSurface" CornerRadius="{DynamicResource ClayRadius}" Effect="{DynamicResource ClayLift}" BorderThickness="{DynamicResource ClayStroke}" BorderBrush="{DynamicResource ClayOutline}" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}">
+     <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource CategoryHover}"/></Trigger>
+     <Trigger Property="IsChecked" Value="True"><Setter TargetName="TabSurface" Property="Background" Value="{DynamicResource CategorySelected}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="SidebarEntry" TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
+   <Setter Property="Margin" Value="0"/><Setter Property="Padding" Value="17,4,4,4"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
+    <Border x:Name="RowSurface" Background="{DynamicResource RowSurfaceBrush}" CornerRadius="{DynamicResource ClayRadius}" Padding="{TemplateBinding Padding}">
+     <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource RowSelected}"/></Trigger>
+     <Trigger Property="IsSelected" Value="True"><Setter TargetName="RowSurface" Property="Background" Value="{DynamicResource RowSelected}"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  </ResourceDictionary>
+ </Window.Resources>
+ <Grid x:Name="RootLayout" Background="{DynamicResource RootPaper}"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+  <Border BorderBrush="{DynamicResource PanelEdge}" BorderThickness="1,1,1,0" Background="{DynamicResource PanelBar}">
+   <DockPanel Height="24" Margin="1,0">
+    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+     <Button Style="{StaticResource IconButton}" Content="&#xE70F;" ToolTip="新增话术" AutomationProperties.Name="新增话术" Click="New_Click"/>
+     <Button x:Name="PinButton" Style="{StaticResource IconButton}" Content="&#xE718;" ToolTip="窗口置顶" AutomationProperties.Name="窗口置顶" Click="Pin_Click"/>
+     <Button x:Name="CollapseButton" Style="{StaticResource IconButton}" Content="&#xE738;" ToolTip="收起" AutomationProperties.Name="收起或展开" Click="Collapse_Click"/>
+    </StackPanel>
+    <StackPanel Orientation="Horizontal">
+     <Button x:Name="TextTab" Content="话术" Tag="text" Click="ContentTab_Click" Style="{StaticResource FlatButton}" Background="White" Foreground="#11713C"/>
+     <Button x:Name="ImageTab" Content="图片" Tag="image" Click="ContentTab_Click" Style="{StaticResource FlatButton}"/>
+     <Button x:Name="FileTab" Content="本地文件" Tag="file" Click="ContentTab_Click" Style="{StaticResource FlatButton}"/>
+    </StackPanel>
+   </DockPanel>
+  </Border>
+  <Border x:Name="Body" Grid.Row="1" BorderBrush="{DynamicResource PanelEdge}" BorderThickness="1,0,1,1">
+   <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <DockPanel Background="{DynamicResource ScopeBar}" MinHeight="23">
+     <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Content="&#xE700;" ToolTip="管理分类及资料" AutomationProperties.Name="管理" Click="Manage_Click"/>
+     <StackPanel Orientation="Horizontal">
+      <Button x:Name="LocalScope" Content="本机话术" Style="{StaticResource FlatButton}" Background="White" Foreground="#252525" Click="LocalScope_Click"/>
+      <Button x:Name="ScopePicker" Content="默认  ▾" Style="{StaticResource FlatButton}" Click="ScopeMenu_Click"/>
+      <Button x:Name="FavoriteScope" Content="我的收藏" Style="{StaticResource FlatButton}" Click="FavoriteScope_Click"/>
+     </StackPanel>
+    </DockPanel>
+    <Border x:Name="TargetBar" Grid.Row="1" Background="{DynamicResource TargetPaper}" Visibility="Collapsed" Padding="4">
+     <StackPanel>
+      <DockPanel><Button x:Name="TargetPicker" Content="选择窗口" DockPanel.Dock="Right" Click="Bind_Click" Padding="5,2"/><TextBlock x:Name="TargetLabel" Text="自由浮动 · 未绑定" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/></DockPanel>
+      <DockPanel><Button x:Name="DetachButton" Content="解除吸附" DockPanel.Dock="Right" Click="Detach_Click" Padding="5,2" IsEnabled="False"/><CheckBox x:Name="AutoAttach" Content="自动跟随聊天软件" VerticalAlignment="Center" Checked="AutoAttach_Changed" Unchecked="AutoAttach_Changed"/></DockPanel>
+     </StackPanel>
+    </Border>
+    <WrapPanel x:Name="CategoryRail" Grid.Row="2" Margin="3,3,0,0" AutomationProperties.Name="快捷分类"/>
+    <Grid Grid.Row="3" ClipToBounds="True">
+     <ListBox x:Name="EntryList" SelectionChanged="Entry_Changed" MouseDoubleClick="Entry_DoubleClick" ScrollViewer.CanContentScroll="True" VirtualizingPanel.VirtualizationMode="Recycling" AutomationProperties.Name="话术列表" ItemContainerStyle="{StaticResource SidebarEntry}" Background="{DynamicResource ListPaper}">
+      <ListBox.ItemTemplate><DataTemplate>
+       <DockPanel ToolTip="{Binding CategoryDisplay}">
+        <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8A5;" Foreground="{DynamicResource RowIcon}" FontSize="12" Margin="4,0,7,0" VerticalAlignment="Center"/>
+        <TextBlock TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"><Run Text="{Binding DisplayTitle, Mode=OneWay}" Foreground="{Binding TitleForeground, Mode=OneWay}"/><Run Text="  "/><Run Text="{Binding ListSummary, Mode=OneWay}" Foreground="{DynamicResource RowInk}"/></TextBlock>
+       </DockPanel>
+      </DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
+     <TextBlock x:Name="EmptyState" Text="没有找到内容" Foreground="{DynamicResource MutedInk}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+    </Grid>
+    <Border Grid.Row="4" x:Name="PreviewBox" Background="{DynamicResource PreviewPaper}" BorderBrush="{DynamicResource PreviewEdge}" BorderThickness="0,1,0,0" Padding="6" Visibility="Collapsed">
+     <StackPanel><DockPanel><Button x:Name="FavoriteButton" Content="收藏" DockPanel.Dock="Right" Click="Favorite_Click" Padding="5,2"/><TextBlock x:Name="PreviewTitle" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/></DockPanel><TextBlock x:Name="PreviewMeta" Foreground="{DynamicResource PreviewMetaInk}" FontSize="11"/><ScrollViewer x:Name="PreviewScroll" MaxHeight="115" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="PartsPreview"/></ScrollViewer><WrapPanel><Button Content="复制文字" Click="Copy_Click" Padding="5,3"/><Button x:Name="PasteButton" Content="填入" Click="Paste_Click" Padding="5,3" ToolTipService.ShowOnDisabled="True"/><Button x:Name="SendButton" Content="直接发送" Click="Send_Click" Padding="5,3"/><Button Content="编辑" Click="Edit_Click" Padding="5,3"/></WrapPanel></StackPanel>
+    </Border>
+    <Border x:Name="BottomSearch" Grid.Row="5" BorderBrush="{DynamicResource PanelEdge}" BorderThickness="0,1,0,0">
+     <DockPanel MinHeight="25" Background="{DynamicResource SearchPaper}">
+      <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE721;" Foreground="{DynamicResource SearchGlyph}" Margin="7,0,5,0" VerticalAlignment="Center"/>
+      <Button DockPanel.Dock="Right" Content="×" Foreground="{DynamicResource SearchClear}" Style="{StaticResource FlatButton}" ToolTip="清空搜索" Click="ClearSearch_Click"/>
+      <Grid><TextBox x:Name="SearchBox" Background="{DynamicResource SearchField}" ToolTip="搜索标题、内容、标签和分类（Ctrl+F）" TextChanged="Search_Changed" AutomationProperties.Name="搜索话术" Padding="0" Margin="0" BorderThickness="0" VerticalContentAlignment="Center"/>
+       <TextBlock IsHitTestVisible="False" FontSize="11" VerticalAlignment="Center" Foreground="{DynamicResource SearchHint}">
+        <TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Text" Value="搜索话术、图片、本地文件"/><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding Text, ElementName=SearchBox}" Value=""><Setter Property="Visibility" Value="Visible"/></DataTrigger><DataTrigger Binding="{Binding IsFocused, ElementName=SearchBox}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+       </TextBlock>
+      </Grid>
+     </DockPanel>
+    </Border>
+    <DockPanel Grid.Row="6" Background="{DynamicResource PanelBar}" MinHeight="25">
+     <Button DockPanel.Dock="Right" Content="&#xE713;" Style="{StaticResource IconButton}" Click="Settings_Click" ToolTip="设置" AutomationProperties.Name="设置"/>
+     <Button x:Name="ConfirmTrialChat" Content="确认本人会话" ToolTip="先在微信或企微打开自己的文件传输助手并点输入框，再点此按钮。仅用于合成话术验收。"
+             DockPanel.Dock="Right" Visibility="Collapsed" Focusable="False"
+             PreviewMouseLeftButtonDown="ConfirmTrialChat_MouseDown" Padding="5,3"/>
+     <Button x:Name="QaTextButton" Content="一键填入测试草稿" Click="QaText_Click" DockPanel.Dock="Right" Visibility="Collapsed" Padding="5,3"/><TextBlock x:Name="CountLabel" DockPanel.Dock="Right" FontSize="11" Foreground="{DynamicResource BarInk}" VerticalAlignment="Center" Margin="3,0"/>
+     <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+      <Button Style="{StaticResource IconButton}" Content="&#xE8FD;" ToolTip="管理" AutomationProperties.Name="打开管理菜单" Click="Manage_Click"/>
+      <Button Style="{StaticResource IconButton}" Content="&#xE890;" ToolTip="开启或关闭话术预览" AutomationProperties.Name="话术预览" Click="PreviewToggle_Click"/>
+      <Button Style="{StaticResource IconButton}" Content="&#xE8A7;" ToolTip="聊天窗口贴靠与填入设置" AutomationProperties.Name="贴靠设置" Click="TargetsToggle_Click"/>
+     </StackPanel>
+     <TextBlock x:Name="StatusLabel" Text="本机使用" Foreground="{DynamicResource BarInk}" FontSize="11" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="4,0"/>
+    </DockPanel>
+    <ComboBox x:Name="CategoryFilter" Visibility="Collapsed" DisplayMemberPath="Name" SelectedValuePath="Id" SelectionChanged="Filter_Changed"/>
+    <ComboBox x:Name="TypeFilter" Visibility="Collapsed" SelectionChanged="Filter_Changed" SelectedIndex="0"><ComboBoxItem Content="话术" Tag="all"/><ComboBoxItem Content="图片" Tag="image"/><ComboBoxItem Content="本地文件" Tag="file"/></ComboBox>
+   </Grid>
+  </Border>
+ </Grid>
+</Window>

@@ -1,0 +1,52 @@
+const { chromium } = require('playwright');
+const assert = require('node:assert/strict');
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM || '/usr/bin/chromium', headless:true });
+  try {
+    const page = await browser.newPage({viewport:{width:1280,height:800},deviceScaleFactor:1});
+    const errors=[]; page.on('pageerror',e=>errors.push(e.message));
+    const $=id=>page.locator('#'+id);
+    const click=id=>$(id).click();
+    const status=msg=>page.waitForFunction(value=>document.querySelector('#status').textContent.includes(value),msg);
+    const check=async (pattern, draft, expectedPaste=0)=>{
+      const response=page.waitForResponse(r=>r.url().endsWith('/fill'));
+      await $('reply').dblclick();
+      const result=await (await response).json();
+      assert.match(result.message,pattern); assert.equal(result.draft,draft);
+      assert.equal(result.sendCount,0); assert.equal(result.pasteCount,expectedPaste);
+      await page.waitForFunction(value=>document.querySelector('#draft').value===value,draft);
+    };
+    await page.goto(process.env.FIXTURE_URL || 'http://127.0.0.1:4189/',{waitUntil:'networkidle'});
+    await check(/目标窗口已关闭、最小化或解绑/,'');
+    console.log('PASS 未绑定不会填入');
+    await click('bind'); await status('已贴靠');
+    await page.waitForFunction(()=>document.querySelector('#side').getBoundingClientRect().left===document.querySelector('#chat').getBoundingClientRect().right);
+    await check(/没有恢复焦点/,'');
+    console.log('PASS 未选择输入框不会填入；绑定后默认贴右');
+    const prefix='原有草稿：\n', appended='您好，已收到。\n请告诉我预计参加人数，我来帮您确认方案。';
+    await $('draft').fill(prefix);
+    await check(/草稿已核对/,prefix+appended,1);
+    console.log('PASS 保留原草稿，追加两行话术一次，发送为零');
+    await page.screenshot({path:process.env.SCREENSHOT || 'cloud-conversation-result.png'});
+    await $('race').check();
+    await check(/输入焦点发生变化/,prefix+appended);
+    await $('race').uncheck();
+    console.log('PASS 焦点中途改变，阻止填入且草稿不变');
+    await $('clip').check();
+    await check(/剪贴板内容发生变化/,prefix+appended);
+    await $('clip').uncheck();
+    console.log('PASS 剪贴板中途改变，阻止填入且草稿不变');
+    await click('move');
+    await page.waitForFunction(()=>document.querySelector('#side').getBoundingClientRect().right===document.querySelector('#chat').getBoundingClientRect().left);
+    console.log('PASS 屏幕右侧空间不足时改贴左侧');
+    await click('min'); await $('side').waitFor({state:'hidden'}); await $('chat').waitFor({state:'hidden'});
+    await click('restore'); await $('side').waitFor({state:'visible'}); await $('chat').waitFor({state:'visible'});
+    await check(/没有恢复焦点/,prefix+appended);
+    console.log('PASS 最小化跟随隐藏，恢复后必须重新选定输入框');
+    await click('detach'); await status('已解除贴靠');
+    await check(/目标窗口已关闭、最小化或解绑/,prefix+appended);
+    console.log('PASS 解除贴靠后不能再填入；已填草稿保留');
+    assert.deepEqual(errors,[]);
+    console.log('8 项通过；0 条实际消息');
+  } finally { await browser.close(); }
+})().catch(error=>{console.error(error);process.exitCode=1});

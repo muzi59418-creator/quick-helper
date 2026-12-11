@@ -1,0 +1,50 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>快捷小助手 · 云端测试会话</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#e9efec;color:#182923;font:14px system-ui,sans-serif}main{width:1280px;height:800px;position:relative;margin:auto;background:radial-gradient(ellipse at 40% 20%,#f4fbf7,#e8eeeb)}header{position:absolute;inset:24px 32px auto;display:flex;justify-content:space-between;align-items:center}h1{font-size:24px;margin:4px 0}small{color:#4a6358}.label{color:#137a4a;font-size:12px;font-weight:700}.win{position:absolute;top:126px;height:566px;background:white;border:1px solid #9ac8b0;border-radius:7px;overflow:hidden;box-shadow:0 16px 38px #17583419}.bar{height:36px;background:#0aae50;color:white;display:flex;align-items:center;justify-content:space-between;padding:0 12px}.chat{width:528px}.side{width:320px;border-color:#0aae50}.cols{padding:12px;background:#dff3e6;color:#245b40}.log{padding:20px}.bubble{display:inline-block;background:#eff5f0;border-radius:8px;padding:10px 12px;margin-top:10px}.composer{position:absolute;bottom:0;width:100%;border-top:1px solid #dce8e1;padding:17px 20px}.composer label{display:block;font-weight:600;margin-bottom:8px}textarea{resize:none;width:100%;height:90px;padding:10px;border:1px solid #a3c9b2;border-radius:4px;font:inherit}textarea:focus{outline:2px solid #278852}.meta{display:flex;justify-content:space-between;margin-top:9px;color:#365a46}.reply{border:0;background:#fff;color:#222;width:100%;text-align:left;padding:10px 12px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.reply:hover,.reply:focus{background:#fff8ce}.reply strong{color:#aa4b04;margin-right:6px}.panel{padding:10px 12px;line-height:1.55}.foot{position:absolute;bottom:0;background:#097b43;color:white;width:100%;padding:10px 12px}.controls{position:absolute;bottom:24px;left:32px;display:flex;gap:8px;align-items:center}button{cursor:pointer;font:inherit}button.action{border:1px solid #8bba9f;border-radius:4px;background:#fff;padding:5px 9px;color:#145a38}.bar button.action{padding:2px 6px}.verify{background:#e2f7e9;border:1px solid #97d1ad;color:#17633c;padding:8px 12px;border-radius:5px} #skip{display:none}.gone{visibility:hidden}
+</style>
+<main>
+<header><div><div class="label">REPLYMATE / 隔离测试</div><h1>快捷小助手 · 云端测试会话</h1><small>两个模拟窗口，使用真实填入判定与贴靠坐标逻辑。没有账号连接，没有外部发送。</small></div><span class="verify" id="badge">等候测试</span></header>
+<section class="win chat" id="chat" style="left:140px" aria-label="测试聊天窗口">
+  <div class="bar"><b>测试聊天窗口</b><button class="action" id="min">最小化</button></div>
+  <div class="log"><small>虚拟顾客 · 示例记录</small><br><div class="bubble">你好，活动的互动方案可以怎么选？</div></div>
+  <div class="composer"><label for="draft">消息输入框</label><textarea id="draft" placeholder="点这里确认聊天输入框"></textarea><div class="meta"><span id="focus">未选定输入框</span><strong id="sent">发送次数：0</strong></div></div>
+</section>
+<section class="win side" id="side" style="left:682px" aria-label="测试话术侧栏">
+  <div class="bar"><b>话术　图片　本地文件</b><span>个人版</span></div><div class="cols">本机话术　·　常用回复</div>
+  <button class="reply" id="reply"><strong>首次接待</strong>您好，已收到。请告诉我预计参加人数…</button>
+  <div class="panel"><small>双击话术只填入草稿，不会发送。本页面不连接实际聊天软件。</small></div>
+  <div class="foot" role="status" id="status">等待测试操作</div>
+</section>
+<div class="controls"><button class="action" id="bind">绑定会话</button><button class="action" id="detach">解除贴靠</button><button class="action" id="move">移动聊天窗口到右边缘</button><button class="action" id="restore">恢复聊天窗口</button><label><input type="checkbox" id="race"> 模拟焦点切走</label><label><input type="checkbox" id="clip"> 模拟剪贴板变化</label></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let bound=false, focused=false, minimized=false, left=140, busy=false;
+const status=s=>$('status').textContent=s;
+async function dock(){
+ if(!bound){$('side').style.left='682px';return;}
+ const r=await fetch('/dock?left='+left+'&side=right').then(x=>x.json());
+ $('chat').style.left=r.target.left+'px';$('side').style.left=r.dock.left+'px';
+}
+$('bind').onclick=async()=>{bound=true;status('已贴靠 · 先点消息输入框');await dock()};
+$('detach').onclick=async()=>{bound=false;focused=false;$('focus').textContent='未选定输入框';status('已解除贴靠');await dock()};
+$('move').onclick=async()=>{left=left===140?740:140;$('chat').style.left=left+'px';await dock()};
+$('draft').onfocus=()=>{focused=true;$('focus').textContent='已选定输入框'};
+function fold(value){
+ minimized=value;focused=false;$('focus').textContent='未选定输入框';
+ $('chat').classList.toggle('gone',value);$('side').classList.toggle('gone',value&&bound);
+}
+$('min').onclick=()=>fold(true);
+$('restore').onclick=async()=>{fold(false);await dock();status('已恢复 · 请重新选定输入框')};
+$('reply').ondblclick=async()=>{
+ if(busy) return; busy=true;
+ try{
+ const result=await fetch('/fill',{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify({bound,focused,minimized,draft:$('draft').value,switchFocus:$('race').checked,changeClipboard:$('clip').checked})}).then(x=>x.json());
+ $('draft').value=result.draft;
+ $('sent').textContent='发送次数：'+result.sendCount;
+ $('badge').textContent=result.verified?'填入 1 次 · 发送 0 次':'已阻止填入 · 未发送';
+ status(result.message);
+ }finally{busy=false;}
+};
+</script></html>

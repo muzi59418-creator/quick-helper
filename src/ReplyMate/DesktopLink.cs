@@ -1,0 +1,310 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Interop;
+
+namespace ReplyMate;
+public record TargetWindow(IntPtr Handle, int ProcessId, string ProcessName, string Title, string AppName)
+{
+    public override string ToString() => AppName + " · " + Title;
+}
+public static class DesktopLink
+{
+    // Add a real chat app here only after its direct-send flow passes separate live acceptance.
+    static readonly HashSet<string> DirectSendVerifiedProcesses = new(StringComparer.OrdinalIgnoreCase);
+    public static string LastComposerDiagnostic { get; private set; } = "请先点击聊天输入框。";
+    public static bool CanDirectSend(TargetWindow target) =>
+        FindLocalTestWindow(target.Handle, target.ProcessId) != null || DirectSendVerifiedProcesses.Contains(target.ProcessName);
+
+    static TestChatWindow? FindLocalTestWindow(IntPtr handle, int processId) =>
+        handle != IntPtr.Zero && processId == Environment.ProcessId
+            ? HwndSource.FromHwnd(handle)?.RootVisual as TestChatWindow
+            : null;
+    public static void EnsureDirectSendAllowed(TargetWindow target)
+    {
+        if (!CanDirectSend(target)) throw new InvalidOperationException("“" + target.AppName + "”尚未通过直接发送验收。请使用“填入”，检查内容后手动发送。");
+    }
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; public int Width => Right - Left; public int Height => Bottom - Top; }
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [StructLayout(LayoutKind.Sequential)] struct NativePoint { public int X, Y; }
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out NativePoint point);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    internal static bool KeyDown(int key) => (GetAsyncKeyState(key) & 0x8000) != 0;
+    internal static bool TryCursorPoint(out System.Windows.Point position)
+    {
+        bool found = GetCursorPos(out var point);
+        position = new System.Windows.Point(point.X,point.Y);
+        return found;
+    }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, uint attribute, out Rect r, int size);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr l);
+    delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder text, int count);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint id);
+    [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] inputs, int size);
+    [StructLayout(LayoutKind.Sequential)] struct Input { public uint type; public InputUnion union; }
+    [StructLayout(LayoutKind.Explicit)] struct InputUnion { [FieldOffset(0)] public KeyInput key; [FieldOffset(0)] public MouseInput mouse; }
+    [StructLayout(LayoutKind.Sequential)] struct KeyInput { public ushort vk, scan; public uint flags, time; public UIntPtr extra; }
+    [StructLayout(LayoutKind.Sequential)] struct MouseInput { public int x, y; public uint data, flags, time; public UIntPtr extra; }
+    internal static void PasteQaText() => Keys(0x11, 0x56);
+    public static string Label(string name) => name.ToLowerInvariant() switch { "weixin" or "wechat" => "微信", "wxwork" => "企业微信", "dingtalk" => "钉钉", _ => "其他窗口" };
+    public static bool Supported(string name) => Label(name) is "微信" or "企业微信" or "钉钉";
+    public static List<TargetWindow> Windows(bool all = false)
+    {
+        var windows = new List<TargetWindow>();
+        EnumWindows((h, _) => {
+            if (!IsWindowVisible(h)) return true;
+            GetWindowThreadProcessId(h, out var pid);
+            var text = new StringBuilder(512); GetWindowText(h, text, text.Capacity);
+            if (text.Length == 0) return true;
+            try
+            {
+                using var p = Process.GetProcessById((int)pid); var name = p.ProcessName;
+                bool fixture = FindLocalTestWindow(h, (int)pid) != null;
+                if ((int)pid == Environment.ProcessId && !fixture) return true;
+                if (!all && !Supported(name) && !fixture) return true;
+                GetWindowRect(h, out var r);
+                if (!IsIconic(h) && (r.Width < 250 || r.Height < 180)) return true;
+                windows.Add(new TargetWindow(h, (int)pid, name, text.ToString(), fixture ? "本地测试窗口" : Label(name)));
+            }
+            catch { }
+            return true;
+        }, IntPtr.Zero);
+        return windows;
+    }
+    public static bool Alive(TargetWindow t)
+    {
+        if (!IsWindow(t.Handle)) return false;
+        GetWindowThreadProcessId(t.Handle, out var pid); return pid == t.ProcessId;
+    }
+    public static void FitFloatingWindow(Window panel, System.Drawing.Point? savedPosition, double desiredHeight, double minimumHeight)
+    {
+        var handle = new WindowInteropHelper(panel).Handle;
+        if (!GetWindowRect(handle, out var bounds)) return;
+        // For older libraries, WPF has already applied the saved logical position.
+        var anchor = savedPosition ?? new System.Drawing.Point(bounds.Left, bounds.Top);
+        var screen = System.Windows.Forms.Screen.FromPoint(anchor).WorkingArea;
+        var workArea = new PixelBox(screen.Left, screen.Top, screen.Width, screen.Height);
+        const uint noFocusOrZOrder = 0x0004 | 0x0010; // SWP_NOZORDER | SWP_NOACTIVATE
+        for (int pass = 0; pass < 2; pass++)
+        {
+            var scale = WindowScale(panel, GetDpiForWindow(handle));
+            panel.MinHeight = DockGeometry.FitMinimumHeight(minimumHeight, scale, workArea.Height);
+            var height = DockGeometry.FitOuterHeight(desiredHeight, scale, workArea.Height);
+            var position = DockGeometry.ClampWindowPosition(anchor, workArea, bounds.Width, height);
+            if (position.X == bounds.Left && position.Y == bounds.Top && height == bounds.Height) return;
+            if (!SetWindowPos(handle, IntPtr.Zero, position.X, position.Y, bounds.Width, height, noFocusOrZOrder)) return;
+            // Moving to another screen can resize the window in pixels. Clamp again with its new size.
+            if (pass == 0 && !GetWindowRect(handle, out bounds)) return;
+        }
+    }
+    static double WindowScale(Window window, uint dpi) =>
+        dpi > 0 ? dpi / 96d : System.Windows.Media.VisualTreeHelper.GetDpi(window).DpiScaleY;
+
+    public static void Dock(Window panel, TargetWindow target, string side, bool collapsed, double preferredWidth)
+    {
+        if (!Alive(target) || !IsWindowVisible(target.Handle) || IsIconic(target.Handle) || !GetWindowRect(target.Handle, out var r)) return;
+        var screen = System.Windows.Forms.Screen.FromHandle(target.Handle).WorkingArea;
+        var handle = new WindowInteropHelper(panel).Handle;
+        var targetVisible = r;
+        if (DwmGetWindowAttribute(target.Handle,9,out var tv,Marshal.SizeOf<Rect>()) == 0) targetVisible = tv;
+        // Moving our per-monitor-aware window may change its DPI. Re-read its own scale/frame
+        // once after that move instead of trusting the chat application's DPI awareness.
+        for (int pass = 0; pass < 2; pass++)
+        {
+            if (!GetWindowRect(handle, out var own)) return;
+            var ownVisible = own;
+            if (DwmGetWindowAttribute(handle,9,out var ov,Marshal.SizeOf<Rect>()) == 0) ownVisible = ov;
+            var dpi = GetDpiForWindow(handle);
+            double scale = WindowScale(panel, dpi);
+            int leftInset = ownVisible.Left-own.Left, topInset = ownVisible.Top-own.Top;
+            int horizontalInset = own.Width-ownVisible.Width, verticalInset = own.Height-ownVisible.Height;
+            double desiredMinimum = collapsed ? WindowHeightPreference.CollapsedHeight : WindowHeightPreference.ExpandedMinimum;
+            panel.MinHeight = DockGeometry.FitMinimumHeight(desiredMinimum, scale, screen.Height + verticalInset);
+            int minimumVisibleHeight = Math.Max(1,(int)Math.Ceiling(panel.MinHeight*scale)-verticalInset);
+            int visibleHeight = collapsed ? minimumVisibleHeight : Math.Max(minimumVisibleHeight,targetVisible.Height);
+            var placement = DockGeometry.Place(new PixelBox(targetVisible.Left,targetVisible.Top,targetVisible.Width,targetVisible.Height),new PixelBox(screen.Left,screen.Top,screen.Width,screen.Height),DockGeometry.VisibleWidth(preferredWidth,scale,horizontalInset),visibleHeight,side);
+            int x = placement.Left-leftInset, y = placement.Top-topInset, w = placement.Width+horizontalInset, h = placement.Height+verticalInset;
+            // Follow the foreground chat without becoming globally topmost or stealing typing focus.
+            bool chatForeground = GetForegroundWindow() == target.Handle;
+            if (own.Left != x || own.Top != y || own.Width != w || own.Height != h || chatForeground)
+                if (!SetWindowPos(handle, IntPtr.Zero, x, y, w, h, chatForeground ? 0x10u : 0x14u)) return;
+            if (GetDpiForWindow(handle) == dpi) break;
+        }
+    }
+    public static AutomationElement? FocusedComposer(TargetWindow target, bool allowPointerHint = true)
+    {
+        try
+        {
+            if (GetForegroundWindow() != target.Handle) { LastComposerDiagnostic = "目标窗口未处于前台。"; return null; }
+            var e = AutomationElement.FocusedElement;
+            if (e == null) { LastComposerDiagnostic = "系统没有报告当前键盘焦点控件。"; return null; }
+            var focusedType = e.Current.ControlType;
+            if (focusedType != ControlType.Edit && focusedType != ControlType.Document)
+            {
+                // Some WPF windows report their top-level Window as the global focused
+                // element. Recheck inside the selected target and accept only one editable
+                // descendant that explicitly reports keyboard focus. If that provider omits
+                // focus state, the pointer may suggest a candidate for the sidebar only.
+                // Delivery always requires reported keyboard focus.
+                var descendants = AutomationElement.FromHandle(target.Handle).FindAll(TreeScope.Descendants, System.Windows.Automation.Condition.TrueCondition);
+                var focusedEditors = descendants.Cast<AutomationElement>().Where(candidate =>
+                {
+                    var current = candidate.Current;
+                    return current.HasKeyboardFocus && (current.ControlType == ControlType.Edit || current.ControlType == ControlType.Document);
+                }).ToArray();
+                if (focusedEditors.Length == 1) e = focusedEditors[0];
+                else if (focusedEditors.Length == 0 && allowPointerHint && GetCursorPos(out var cursor) && GetWindowRect(target.Handle, out var targetRect))
+                {
+                    var cursorPoint = new System.Windows.Point(cursor.X, cursor.Y);
+                    var pointedEditors = descendants.Cast<AutomationElement>().Where(candidate =>
+                    {
+                        var current = candidate.Current;
+                        var bounds = current.BoundingRectangle;
+                        var label = current.Name + " " + current.AutomationId;
+                        return current.ProcessId == target.ProcessId && current.IsEnabled && !current.IsPassword &&
+                            (current.ControlType == ControlType.Edit || current.ControlType == ControlType.Document) &&
+                            !label.Contains("搜索") && !label.Contains("查找") && !label.Contains("search", StringComparison.OrdinalIgnoreCase) && !label.Contains("密码") &&
+                            !bounds.IsEmpty && bounds.Contains(cursorPoint) && bounds.Top >= targetRect.Top + targetRect.Height * .35 &&
+                            bounds.Left >= targetRect.Left && bounds.Right <= targetRect.Right + 3 && bounds.Bottom <= targetRect.Bottom + 3;
+                    }).ToArray();
+                    if (pointedEditors.Length == 1) e = pointedEditors[0];
+                }
+            }
+            if (target.AppName == "钉钉" && (e.Current.ControlType != ControlType.Edit ||
+                !e.Current.AutomationId.EndsWith("widget_input_wnd.textEditWidget.textEdit", StringComparison.Ordinal)))
+            { LastComposerDiagnostic = "当前不是钉钉消息输入框。"; return null; }
+            if (e.Current.ProcessId != target.ProcessId) { LastComposerDiagnostic = "当前焦点属于其他窗口。"; return null; }
+            // A control returned by AutomationElement.FocusedElement already has keyboard focus.
+            // Some Qt chat editors report IsKeyboardFocusable=false even while focused and writable.
+            if (!e.Current.IsEnabled || e.Current.IsPassword) { LastComposerDiagnostic = "当前焦点控件不可编辑（启用: " + e.Current.IsEnabled + "，密码框: " + e.Current.IsPassword + "）。"; return null; }
+            var type = e.Current.ControlType;
+            if (type != ControlType.Edit && type != ControlType.Document) { LastComposerDiagnostic = "当前焦点不是文字输入框（" + type.ProgrammaticName.Replace("ControlType.","") + "）。"; return null; }
+            var label = e.Current.Name + " " + e.Current.AutomationId;
+            if (label.Contains("搜索") || label.Contains("查找") || label.Contains("search", StringComparison.OrdinalIgnoreCase) || label.Contains("密码")) { LastComposerDiagnostic = "当前焦点是搜索框或密码框。"; return null; }
+            GetWindowRect(target.Handle, out var r); var bounds = e.Current.BoundingRectangle;
+            // Compose areas are below the history; exclude top search boxes and off-window elements.
+            if (bounds.IsEmpty || bounds.Top < r.Top + r.Height * .35 || bounds.Left < r.Left || bounds.Right > r.Right + 3 || bounds.Bottom > r.Bottom + 3) { LastComposerDiagnostic = "当前焦点位置不在聊天输入区域。"; return null; }
+            if (e.TryGetCurrentPattern(ValuePattern.Pattern, out var value) && ((ValuePattern)value).Current.IsReadOnly) { LastComposerDiagnostic = "当前聊天输入框为只读。"; return null; }
+            LastComposerDiagnostic = "已识别聊天输入框。";
+            return e;
+        }
+        catch (Exception ex) { LastComposerDiagnostic = "读取聊天输入框失败（" + ex.GetType().Name + "）。"; return null; }
+    }
+    internal static string? DingTalkConversation(TargetWindow target)
+    {
+        if (target.AppName != "钉钉" || !Alive(target)) return null;
+        try
+        {
+            var root = AutomationElement.FromHandle(target.Handle);
+            var conditions = new AndCondition(
+                new PropertyCondition(AutomationElement.AutomationIdProperty,"title_label"),
+                new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Text),
+                new PropertyCondition(AutomationElement.IsOffscreenProperty,false));
+            var names = root.FindAll(TreeScope.Descendants,conditions).Cast<AutomationElement>()
+                .Select(e => e.Current.Name).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct().Take(2).ToArray();
+            return names.Length == 1 ? names[0] : null;
+        }
+        catch { return null; }
+    }
+    public static string? ReadDraft(AutomationElement e)
+    {
+        try
+        {
+            if (e.TryGetCurrentPattern(ValuePattern.Pattern, out var p)) return ((ValuePattern)p).Current.Value;
+            if (e.TryGetCurrentPattern(TextPattern.Pattern, out var t)) return ((TextPattern)t).DocumentRange.GetText(-1).TrimEnd('\r', '\n');
+        }
+        catch { }
+        return null;
+    }
+    public static async Task<bool> Paste(TargetWindow target, AutomationElement input, IntPtr panel,
+        Func<bool> stillBound, Func<Task<uint>> prepareClipboard, bool send, string? expectedText,
+        string? confirmedConversation = null)
+    {
+        if (send) EnsureDirectSendAllowed(target);
+        uint clipboardSequence = 0;
+        return await DeliveryWorkflow.Execute(new DeliveryPort {
+            Available = () => stillBound() && Alive(target) && IsWindowVisible(target.Handle) && !IsIconic(target.Handle),
+            CanActivateTarget = () => {
+                var foreground = GetForegroundWindow();
+                return foreground == target.Handle || (panel != IntPtr.Zero && foreground == panel);
+            },
+            PrepareClipboard = async () => { clipboardSequence = await prepareClipboard(); },
+            VerifyClipboard = () => {
+                if (expectedText != null)
+                    DeliveryChecks.EnsureClipboardText(expectedText, Clipboard.ContainsText(TextDataFormat.UnicodeText) ? Clipboard.GetText(TextDataFormat.UnicodeText) : null);
+                DeliveryChecks.EnsureClipboardUnchanged(clipboardSequence, ClipboardAccess.GetClipboardSequenceNumber());
+            },
+            Foreground = () => GetForegroundWindow() == target.Handle,
+            ActivateTarget = () => {
+                if (GetForegroundWindow() != target.Handle && !SetForegroundWindow(target.Handle) && GetForegroundWindow() != target.Handle)
+                    throw new InvalidOperationException("无法切换到目标窗口，请先点一下目标窗口。");
+                return Task.CompletedTask;
+            },
+            InputFocused = async () => {
+                try
+                {
+                    return await Task.Run(() => {
+                        var actual = FocusedComposer(target, allowPointerHint: false);
+                        return actual != null && Automation.Compare(actual, input) &&
+                            (target.AppName != "钉钉" ||
+                             confirmedConversation != null && DingTalkConversation(target) == confirmedConversation);
+                    }).WaitAsync(TimeSpan.FromSeconds(2));
+                }
+                catch (TimeoutException) { return false; }
+                catch (ElementNotAvailableException) { return false; }
+            },
+            ReadDraft = () => Task.Run(() => ReadDraft(input)).WaitAsync(TimeSpan.FromSeconds(2)),
+            HasPendingAttachments = () => FindLocalTestWindow(target.Handle, target.ProcessId)?.HasPendingAttachments == true,
+            PasteAtEnd = () => {
+                if (GetForegroundWindow() != target.Handle) throw new InvalidOperationException("目标窗口发生变化，已停止输入。");
+                // Direct-send is allowed only from an empty draft, so it needs no caret move.
+                // Fill mode still appends to the end of any existing draft.
+                if (!send) Keys(0x11,0x23);
+                if (GetForegroundWindow() != target.Handle) throw new InvalidOperationException("目标窗口发生变化，已停止输入。");
+                DeliveryChecks.EnsureClipboardUnchanged(clipboardSequence, ClipboardAccess.GetClipboardSequenceNumber());
+                Keys(0x11,0x56);
+            },
+            Send = () => {
+                EnsureDirectSendAllowed(target);
+                if (GetForegroundWindow() != target.Handle) throw new InvalidOperationException("目标窗口发生变化，未自动发送。请检查聊天框。");
+                Keys(0x0D);
+            }
+        },expectedText,send);
+    }
+    public static string NormalizeDraft(string text) => DeliveryWorkflow.NormalizeDraft(text);
+    static void Keys(params ushort[] keys)
+    {
+        var inputs = keys.Select(k => new Input { type = 1, union = new InputUnion { key = new KeyInput { vk = k } } }).Concat(keys.Reverse().Select(k => new Input { type = 1, union = new InputUnion { key = new KeyInput { vk = k, flags = 2 } } })).ToArray();
+        if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) != inputs.Length) throw new InvalidOperationException("系统未接受输入，请检查目标软件是否以管理员权限运行。");
+    }
+    public static bool ParseHotkey(string text, out uint modifiers, out uint key)
+    {
+        modifiers = 0x4000; key = 0;
+        var parts = text.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        foreach (var p in parts)
+        {
+            if (p.Equals("Ctrl", StringComparison.OrdinalIgnoreCase)) modifiers |= 2;
+            else if (p.Equals("Alt", StringComparison.OrdinalIgnoreCase)) modifiers |= 1;
+            else if (p.Equals("Shift", StringComparison.OrdinalIgnoreCase)) modifiers |= 4;
+            else if (p.Length == 1 && char.IsAsciiLetterOrDigit(p[0]) && key == 0) key = char.ToUpperInvariant(p[0]);
+            else return false;
+        }
+        return (modifiers & 7) != 0 && key != 0;
+    }
+}

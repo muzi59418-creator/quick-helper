@@ -1,0 +1,7 @@
+**/bin/
+**/obj/
+artifacts/
+releases/
+*.user
+*.log
+data/

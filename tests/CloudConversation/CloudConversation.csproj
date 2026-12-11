@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><NuGetAudit>false</NuGetAudit></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/ReplyMate/DeliveryWorkflow.cs" Link="DeliveryWorkflow.cs"/>
+    <Compile Include="../../src/ReplyMate/DeliveryChecks.cs" Link="DeliveryChecks.cs"/>
+    <Compile Include="../../src/ReplyMate/Models.cs" Link="Models.cs"/>
+    <Compile Include="../../src/ReplyMate/DockGeometry.cs" Link="DockGeometry.cs"/>
+  </ItemGroup>
+</Project>

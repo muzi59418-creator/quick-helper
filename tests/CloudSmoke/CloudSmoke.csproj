@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/ReplyMate/WeChatQaSamples.cs" Link="WeChatQaSamples.cs" />
+    <Compile Include="../../src/ReplyMate/DraftClickIntent.cs" Link="DraftClickIntent.cs" />
+    <Compile Include="../../src/ReplyMate/DraftCompatibility.cs" Link="DraftCompatibility.cs" />
+    <Compile Include="../../src/ReplyMate/Models.cs" Link="Models.cs" />
+    <Compile Include="../../src/ReplyMate/LibraryStore.cs" Link="LibraryStore.cs" />
+    <Compile Include="../../src/ReplyMate/AttachmentTransfer.cs" Link="AttachmentTransfer.cs" />
+    <Compile Include="../../src/ReplyMate/CsvTransfer.cs" Link="CsvTransfer.cs" />
+    <Compile Include="../../src/ReplyMate/XlsxTextTransfer.cs" Link="XlsxTextTransfer.cs" />
+  </ItemGroup>
+</Project>
