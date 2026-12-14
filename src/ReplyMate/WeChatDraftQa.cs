@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Threading.Tasks;
 using System.Windows.Threading;
 
 namespace ReplyMate;
@@ -113,6 +114,7 @@ internal sealed class WeChatDraftQa : IDisposable
     internal bool ProtectMouseActivation() => Current();
     internal bool QaListGestureAllowed()
     {
+        GestureBlock = null;
         if (!TargetMatches()) { GestureBlock = "测试会话或窗口位置已变化"; return false; }
         var foreground = DesktopLink.GetForegroundWindow();
         if (foreground == target!.Handle ||
@@ -184,11 +186,12 @@ internal sealed class WeChatDraftQa : IDisposable
     }
 
     internal string? ClipboardBlock { get; private set; }
+    internal bool UsedDirectInput { get; private set; }
 
     internal System.Threading.Tasks.Task<bool> TryFill(string text, bool fromListGesture = false) =>
         previewTextOnly
             ? fromListGesture && WeChatQaSamples.CanUsePreviewText(text)
-                ? TryFillCore((safe,caret) => WeChatQaClipboard.PastePreviewText(text,safe,caret), true)
+                ? TryFillCore((safe,caret) => WeChatQaClipboard.PastePreviewText(text,safe,caret,() => UsedDirectInput = true), true)
                 : System.Threading.Tasks.Task.FromResult(false)
             : WeChatQaSamples.CanType(text)
             ? TryFillCore((safe,caret) => WeChatQaClipboard.Paste(text,safe,caret),fromListGesture)
@@ -201,39 +204,71 @@ internal sealed class WeChatDraftQa : IDisposable
         return TryFillCore((safe,caret) => WeChatQaClipboard.PasteAttachment(data,safe,caret),fromListGesture);
     }
 
+    // SetForegroundWindow can finish its foreground handoff asynchronously.
+    // Request it once and trust only a fresh observation of the bound window.
+    // Never take focus back from a third app or reuse expired editor evidence.
+    internal static async Task<bool> ReturnFromSidebar(IntPtr sidebar, IntPtr destination,
+        Func<bool> valid, Func<IntPtr> foreground, Action<IntPtr> request, Func<int,Task> delay)
+    {
+        if (destination == IntPtr.Zero || sidebar == IntPtr.Zero || destination == sidebar ||
+            !valid() || foreground() != sidebar) return false;
+        request(destination);
+        for (int i = 0; i <= 10; i++)
+        {
+            if (!valid()) return false;
+            var active = foreground();
+            if (active == destination) return true;
+            if (active != sidebar || i == 10) return false;
+            await delay(20);
+        }
+        return false;
+    }
+
     async System.Threading.Tasks.Task<bool> TryFillCore(
         Func<Func<bool>,Func<bool>,System.Threading.Tasks.Task<string?>> paste, bool fromListGesture)
     {
         ClipboardBlock = null;
-        if (!allowed) return false;
+        UsedDirectInput = false;
+        bool Block(string cause) { ClipboardBlock = cause; return false; }
+        var bound = target;
+        var consent = proof;
+        bool SameBinding() => bound != null && consent != null && ReferenceEquals(bound, target)
+            && ReferenceEquals(consent, proof) && TargetMatches();
+        if (!allowed || !SameBinding()) return Block("请重新点击消息输入框并确认");
         if (!Current())
         {
-            // Only a direct gesture on a particular row can return to the confirmed window.
-            // Never reactivate another chat while a different app has the foreground.
-            if (!fromListGesture || !QaListGestureAllowed() || DesktopLink.GetForegroundWindow() != sidebar ||
-                !DesktopLink.SetForegroundWindow(target!.Handle) || !Current()) return false;
+            if (!fromListGesture || !QaListGestureAllowed())
+                return Block(GestureBlock ?? "已离开已确认的聊天窗口");
+            var editorAt = lastEditorAt;
+            if (!await ReturnFromSidebar(sidebar, bound!.Handle,
+                () => allowed && SameBinding() && WeChatQaSamples.CanReturnToBoundEditor(true,editorAt,Environment.TickCount64),
+                DesktopLink.GetForegroundWindow, hwnd => DesktopLink.SetForegroundWindow(hwnd), Task.Delay))
+                return Block("未能返回聊天窗口，请先点击消息输入框");
         }
         pendingEditorClickAt = -1; lastEditorAt = -1; // consume this attempt; every write still needs fresh on-screen evidence below
         for (int i = 0; i < 16; i++)
         {
-            if (!allowed || !Current()) return false;
+            if (!allowed) return Block("请重新点一下聊天消息输入框");
+            if (!SameBinding() || !Current()) return Block("聊天窗口位置或前台焦点已变化");
             if (enterprise && target != null && NativeWeComFocus(target.Handle,target.ProcessId) < 0)
             { await System.Threading.Tasks.Task.Delay(55); continue; }
-            if (SearchActive()) return false;
+            if (SearchActive()) return Block("请退出搜索并点击消息输入框");
             if (Caret())
             {
-                var read = CaptureTitle();
-                if (read == null || proof == null || !CryptographicOperations.FixedTimeEquals(read,proof) ||
-                    !Current() || SearchActive() || !Caret()) return false;
+                if (!SameTitle()) return Block("会话标题已变化，请重新确认");
+                if (!Current() || SearchActive()) return Block("会话或焦点已变化，请重新确认");
+                // The caret can blink off between two observations. Only this
+                // transient condition may retry, always with fresh guards.
+                if (!Caret()) { await System.Threading.Tasks.Task.Delay(55); continue; }
                 allowed = false; // one click, one attempt
                 ClipboardBlock = await paste(
-                    () => Current() && !SearchActive() && SameTitle(), Caret);
+                    () => SameBinding() && Current() && !SearchActive() && SameTitle() && Current(), Caret);
                 return ClipboardBlock == null;
             }
             await System.Threading.Tasks.Task.Delay(55);
         }
         allowed = false;
-        return false;
+        return Block("未看到消息输入框光标，请点击输入框再试");
     }
 
     bool SameTitle()

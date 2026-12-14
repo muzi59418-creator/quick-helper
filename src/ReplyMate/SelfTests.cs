@@ -988,6 +988,71 @@ public static class SelfTests
             Assert(!WeChatQaSamples.CanUsePreviewText("提示\u202e反向"));
             Assert(!WeChatQaSamples.CanUsePreviewText("测试\u0000正文"));
         });
+        Test("微信侧栏只请求一次返回，等待异步前台切换", () => {
+            IntPtr sidebar = (IntPtr)12, chat = (IntPtr)23, foreground = sidebar;
+            int requests = 0, waits = 0;
+            var ok = WeChatDraftQa.ReturnFromSidebar(sidebar, chat, () => true, () => foreground,
+                hwnd => { Assert(hwnd == chat); requests++; },
+                ms => { Assert(ms == 20); if (++waits == 3) foreground = chat; return System.Threading.Tasks.Task.CompletedTask; });
+            Assert(ok.GetAwaiter().GetResult() && requests == 1 && waits == 3);
+        });
+        Test("微信侧栏切窗中若跳到其他应用、凭据过期或未完成切换则停止", () => {
+            IntPtr sidebar = (IntPtr)12, chat = (IntPtr)23, other = (IntPtr)34;
+            foreach (var reason in new[] { "before", "during", "expired", "timeout" })
+            {
+                IntPtr foreground = reason == "before" ? other : sidebar;
+                int requests = 0, waits = 0;
+                var ok = WeChatDraftQa.ReturnFromSidebar(sidebar, chat,
+                    () => reason != "expired" || waits == 0, () => foreground, hwnd => requests++,
+                    ms => {
+                        waits++;
+                        if (reason == "during") foreground = other;
+                        if (reason == "expired") foreground = chat;
+                        return System.Threading.Tasks.Task.CompletedTask;
+                    });
+                Assert(!ok.GetAwaiter().GetResult());
+                Assert(requests == (reason == "before" ? 0 : 1));
+                Assert(waits == (reason == "before" ? 0 : reason == "timeout" ? 10 : 1));
+            }
+        });
+        Test("微信非文字剪贴板：单行中文保留空格，等光标后只操作一次", () => {
+            int waits = 0, count = 0;
+            const string line = " 【验收】原样填入 ABC，完成！ ";
+            var result = WeChatQaClipboard.TypeWithRichClipboard(line, () => true,
+                () => waits == 2, () => false, sent => { Assert(sent == line); count++; return (uint)sent.Length * 2; },
+                _ => { waits++; return System.Threading.Tasks.Task.CompletedTask; });
+            Assert(result.GetAwaiter().GetResult() == null && waits == 2 && count == 1);
+        });
+        Test("微信非文字剪贴板：不输入回车、换行、制表符、代理对或控制符", () => {
+            foreach (string? line in new[] { null, "", " ", "a\r", "a\n", "a\t", "a🙂", "a\ud83d", "a\u0000", "a\u001b", "a\u2028", "a\u202e", "a\u2069", new string('x',5001) })
+            {
+                Assert(!WeChatQaClipboard.CanTypePreviewLine(line));
+                var result = WeChatQaClipboard.TypeWithRichClipboard(line, () => true, () => true, () => false,
+                    sent => throw new Exception("不得输入"), _ => System.Threading.Tasks.Task.CompletedTask);
+                Assert(result.GetAwaiter().GetResult() != null);
+            }
+        });
+        Test("微信非文字剪贴板：焦点或剪贴板变化、组合键按下、无光标均不输入", () => {
+            foreach (var reason in new[] { "before", "just-before", "modifier", "caret" })
+            {
+                int checks = 0, waits = 0;
+                var result = WeChatQaClipboard.TypeWithRichClipboard("验证", () => reason != "before" &&
+                    (reason != "just-before" || ++checks < 2), () => reason != "caret", () => reason == "modifier",
+                    sent => throw new Exception("不得输入"),
+                    _ => { waits++; return System.Threading.Tasks.Task.CompletedTask; });
+                Assert(result.GetAwaiter().GetResult() != null && waits == (reason == "caret" ? 14 : 0));
+            }
+        });
+        Test("微信非文字剪贴板：系统拒绝或部分接受绝不二次补发", () => {
+            foreach (uint accepted in new uint[] { 0, 3 })
+            {
+                int calls = 0;
+                var result = WeChatQaClipboard.TypeWithRichClipboard("验证", () => true, () => true, () => false,
+                    sent => { calls++; return accepted; }, _ => System.Threading.Tasks.Task.CompletedTask);
+                var issue = result.GetAwaiter().GetResult();
+                Assert(calls == 1 && issue != null && (issue == WeChatQaClipboard.PartialInput) == (accepted == 3));
+            }
+        });
         Test("微信仅启用量过的输入框尺寸，陌生布局不填入", () => {
             Assert(WeChatDraftQa.PersonalComposerOffset(806,836,false) == 0);
             Assert(WeChatDraftQa.PersonalComposerOffset(778,912,true) == 84);

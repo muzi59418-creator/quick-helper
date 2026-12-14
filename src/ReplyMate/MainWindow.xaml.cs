@@ -729,7 +729,14 @@ public partial class MainWindow : Window
     {
         if (weChatQa == null || busy || modal) return;
         busy = true;
-        try { Status(await weChatQa.TryFill(text, fromListGesture) ? "已尝试整段填入，请核对" + weChatQa.AppLabel + "草稿，未发送。" : (weChatQa.ClipboardBlock ?? "未核对到测试窗口和光标") + "，未填入、未发送。"); }
+        try
+        {
+            bool attempted = await weChatQa.TryFill(text, fromListGesture);
+            Status(attempted && weChatQa.UsedDirectInput ? "已尝试直接输入，未改剪贴板。请核对微信草稿，未发送。" :
+                attempted ? "已尝试整段填入，请核对" + weChatQa.AppLabel + "草稿，未发送。" :
+                weChatQa.ClipboardBlock == WeChatQaClipboard.PartialInput ? WeChatQaClipboard.PartialInput + "，未发送。" :
+                (weChatQa.ClipboardBlock ?? "未核对到测试窗口和光标") + "，未填入、未发送。");
+        }
         finally { busy = false; }
     }
     async Task QaFillAttachment(ContentPart part)

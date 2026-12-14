@@ -62,6 +62,22 @@ public static class DesktopLink
     [StructLayout(LayoutKind.Sequential)] struct KeyInput { public ushort vk, scan; public uint flags, time; public UIntPtr extra; }
     [StructLayout(LayoutKind.Sequential)] struct MouseInput { public int x, y; public uint data, flags, time; public UIntPtr extra; }
     internal static void PasteQaText() => Keys(0x11, 0x56);
+
+    // Deliver one batch of printable Unicode packets. There are no virtual
+    // command keys, line breaks, Tab, Enter or clipboard writes on this path.
+    internal static uint TypePreviewLine(string text)
+    {
+        if (!WeChatQaClipboard.CanTypePreviewLine(text)) return 0;
+        var inputs = new Input[2 * text.Length];
+        for (int i = 0; i < text.Length; i++)
+        {
+            var key = new KeyInput { scan = text[i], flags = 0x0004 }; // KEYEVENTF_UNICODE
+            inputs[2*i] = new Input { type = 1, union = new InputUnion { key = key } };
+            key.flags |= 0x0002; // KEYEVENTF_KEYUP
+            inputs[2*i+1] = new Input { type = 1, union = new InputUnion { key = key } };
+        }
+        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+    }
     public static string Label(string name) => name.ToLowerInvariant() switch { "weixin" or "wechat" => "微信", "wxwork" => "企业微信", "dingtalk" => "钉钉", _ => "其他窗口" };
     public static bool Supported(string name) => Label(name) is "微信" or "企业微信" or "钉钉";
     public static List<TargetWindow> Windows(bool all = false)

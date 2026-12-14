@@ -6,7 +6,7 @@ using System.Windows;
 
 namespace ReplyMate;
 
-// Sends one Ctrl+V to the verified draft only; never sends Enter.
+// Single verified draft attempt; never sends Enter or retries a dispatched input.
 internal static class WeChatQaClipboard
 {
     internal static Task<string?> Paste(string text, Func<bool> stillSafe, Func<bool> hasCaret) =>
@@ -14,15 +14,47 @@ internal static class WeChatQaClipboard
             ? WriteAndPaste(() => Clipboard.SetText(text), stillSafe, hasCaret)
             : Task.FromResult<string?>("测试文字未核对");
 
-    internal static Task<string?> PastePreviewText(string text, Func<bool> stillSafe, Func<bool> hasCaret) =>
+    internal static Task<string?> PastePreviewText(string text, Func<bool> stillSafe, Func<bool> hasCaret, Action usedDirectInput) =>
         WeChatQaSamples.CanUsePreviewText(text)
-            ? WriteAndPaste(() => Clipboard.SetText(text), stillSafe, hasCaret)
+            ? WriteAndPaste(() => Clipboard.SetText(text), stillSafe, hasCaret, text, usedDirectInput)
             : Task.FromResult<string?>("话术文字格式不支持自动填入");
 
     internal static Task<string?> PasteAttachment(DataObject data, Func<bool> stillSafe, Func<bool> hasCaret) =>
         WriteAndPaste(() => Clipboard.SetDataObject(data,true),stillSafe,hasCaret);
 
-    static async Task<string?> WriteAndPaste(Action stage, Func<bool> stillSafe, Func<bool> hasCaret)
+    // The native client can reorder surrogate pairs and treats line breaks
+    // as actions. Don't partially type, strip or transform unsupported text.
+    internal static bool CanTypePreviewLine(string? text) =>
+        text != null && WeChatQaSamples.CanUsePreviewText(text) &&
+        !text.Any(c => char.IsControl(c) || char.IsSurrogate(c) || c is '\ufffe' or '\uffff');
+
+    static bool ModifierHeld() => DesktopLink.KeyDown(0x10) || DesktopLink.KeyDown(0x11) ||
+        DesktopLink.KeyDown(0x12) || DesktopLink.KeyDown(0x5b) || DesktopLink.KeyDown(0x5c);
+
+    internal const string PartialInput = "未完整输入，请先核对微信草稿";
+    internal static async Task<string?> TypeWithRichClipboard(string? text, Func<bool> safe,
+        Func<bool> hasCaret, Func<bool> modifierHeld, Func<string,uint> type, Func<int,Task> delay)
+    {
+        if (text == null) return "剪贴板含非文字内容，已保留";
+        if (!CanTypePreviewLine(text)) return "请先复制纯文字再填入多行或特殊字符，已保留剪贴板";
+        for (int i = 0; i < 14; i++)
+        {
+            if (!safe()) return "微信会话、焦点或剪贴板已变化";
+            if (hasCaret())
+            {
+                if (!safe()) return "输入前会话或剪贴板已变化";
+                if (modifierHeld()) return "请松开组合键再试";
+                var count = type(text);
+                if (count == 0) return "系统未接受文字输入";
+                return count == 2 * text.Length ? null : PartialInput;
+            }
+            await delay(45);
+        }
+        return "未看到微信消息输入框光标";
+    }
+
+    static async Task<string?> WriteAndPaste(Action stage, Func<bool> stillSafe, Func<bool> hasCaret,
+        string? previewText = null, Action? usedDirectInput = null)
     {
         if (!stillSafe()) return "测试会话未核对";
         uint? ownSequence = null;
@@ -42,7 +74,14 @@ internal static class WeChatQaClipboard
                 var formats = existing?.GetFormats(false) ?? Array.Empty<string>();
                 if (formats.Any(f => f != DataFormats.UnicodeText && f != DataFormats.Text &&
                                      f != DataFormats.OemText && f != DataFormats.Locale))
-                    return "剪贴板含非文字内容，已保留";
+                {
+                    if (before != ClipboardAccess.GetClipboardSequenceNumber()) continue;
+                    var issue = await TypeWithRichClipboard(previewText,
+                        () => stillSafe() && before != 0 && before == ClipboardAccess.GetClipboardSequenceNumber(),
+                        hasCaret, ModifierHeld, DesktopLink.TypePreviewLine, Task.Delay);
+                    if (issue == null) usedDirectInput?.Invoke();
+                    return issue;
+                }
                 hadText = formats.Length != 0;
                 oldText = hadText ? Clipboard.GetText() : "";
                 verifiedSnapshot = ClipboardAccess.GetClipboardSequenceNumber();
@@ -72,6 +111,7 @@ internal static class WeChatQaClipboard
                 {
                     if (!stillSafe() || ClipboardAccess.GetClipboardSequenceNumber() != pasted)
                         return "写入前复核未通过";
+                    if (previewText != null && ModifierHeld()) return "请松开组合键再试";
                     DesktopLink.PasteQaText();
                     await Task.Delay(450);
                     return null;
