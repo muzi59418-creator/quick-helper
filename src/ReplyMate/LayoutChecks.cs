@@ -106,7 +106,7 @@ public static class LayoutChecks
             if (list.SelectedIndex != 1) throw new InvalidOperationException("未切换到实际右击的资料。");
             window.SelectEntryMenuTarget(list);
             window.BuildEntryMenu();
-            if (list.SelectedIndex != -1 || popup.Items.Count != 1 || !Equals(((MenuItem)popup.Items[0]).Header,"新增话术"))
+            if (list.SelectedIndex != -1 || !popup.Items.OfType<MenuItem>().Select(m=>m.Header?.ToString()).SequenceEqual(new[]{"新增话术","新增二级分类"}))
                 throw new InvalidOperationException("空白处右击不应显示上一条的危险操作。");
         }
         finally { window.Close(); Application.Current.ShutdownMode = shutdown; }
@@ -138,11 +138,11 @@ public static class LayoutChecks
             imageTab.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             search.Text = "不应遮住新保存的条目";
             window.ShowSavedEntry(item.Id);
-            if (((Entry?)list.SelectedItem)?.Id != item.Id || search.Text.Length != 0 || filter.SelectedIndex != 2 ||
-                !IsSelectedTab(fileTab) || !Equals(imageTab.Background, Brushes.Transparent))
-                throw new InvalidOperationException("保存纯文件后没有选中条目并同步文件页签。");
+            if (((Entry?)list.SelectedItem)?.Id != item.Id || search.Text.Length != 0 || filter.SelectedIndex != 0 ||
+                !IsSelectedTab(textTab) || fileTab.Visibility!=Visibility.Collapsed || imageTab.Visibility!=Visibility.Collapsed)
+                throw new InvalidOperationException("保存纯附件后没有在统一话术列表选中，或独立标签仍显示。");
             window.BuildEntryMenu();
-            if (!list.ContextMenu.Items.OfType<MenuItem>().Any(m=>Equals(m.Header, "复制文件")))
+            if (!list.ContextMenu.Items.OfType<MenuItem>().Any(m=>Equals(m.Header, "复制内容到剪贴板")))
                 throw new InvalidOperationException("纯文件缺少复制本体的入口。");
             item.Parts = new() { new ContentPart {Text="一段已保存文字\n可被底部搜索找到"} };
             item = store.SaveEntry(item, Array.Empty<Category>(), null);
@@ -256,7 +256,7 @@ public static class LayoutChecks
             foreach (var label in requiredButtons)
             {
                 Button? match = null;
-                foreach (var child in Descendants(root)) if (child is Button b && b.Content?.ToString() == label) { match = b; break; }
+                foreach (var child in Descendants(root)) if (child is Button b && (b.Content?.ToString() == label || System.Windows.Automation.AutomationProperties.GetName(b) == label)) { match = b; break; }
                 if (match == null || match.ActualWidth < 10 || match.ActualHeight < 10) throw new Exception("缺少可见按钮："+label);
                 var box = match.TransformToAncestor(root).TransformBounds(new Rect(0,0,match.ActualWidth,match.ActualHeight));
                 if (box.Left < 0 || box.Top < 0 || box.Right > width || box.Bottom > height) throw new Exception("对话框按钮越界："+label);

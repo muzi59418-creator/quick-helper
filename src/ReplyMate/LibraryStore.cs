@@ -148,6 +148,16 @@ public sealed class LibraryStore
             }
         }
         var s = lib.Settings;
+        s.SearchHistory ??= new();
+        s.CategoryRailHeight = double.IsFinite(s.CategoryRailHeight) ? Math.Clamp(s.CategoryRailHeight, 90, 700) : 200;
+        lib.Groups ??= new() { new SpeechGroup { Id = "default", Name = "默认" } };
+        var groupIds = new HashSet<string>();
+        foreach (var group in lib.Groups) if (string.IsNullOrWhiteSpace(group.Id) || string.IsNullOrWhiteSpace(group.Name) || !groupIds.Add(group.Id)) throw new InvalidDataException("话术分组不正确。");
+        foreach (var c in lib.Categories)
+        {
+            if (c.ParentId != null) c.GroupId = FindCategory(lib, c.ParentId).GroupId;
+            if (c.GroupId != null && !groupIds.Contains(c.GroupId)) throw new InvalidDataException("分类所在分组不存在。");
+        }
         s.Theme = Preferences.NormalizeTheme(s.Theme);
         if (s.DoubleClickAction is not ("fill" or "copy" or "preview")) s.DoubleClickAction = "preview";
         if (!double.IsFinite(s.Width) || !double.IsFinite(s.Height) || !double.IsFinite(s.Left) || !double.IsFinite(s.Top) || !double.IsFinite(s.FontSize)) throw new InvalidDataException("窗口设置无效。");
@@ -247,6 +257,139 @@ public sealed class LibraryStore
         Change(_ => { for (int i = 0; i < all.Count; i++) all[i].Order = i; });
         return true;
     }
+    public bool ReorderCategory(string id, string anchorId, bool after)
+    {
+        var a = Data.Categories.FirstOrDefault(c => c.Id == id);
+        var b = Data.Categories.FirstOrDefault(c => c.Id == anchorId);
+        if (a == null || b == null || a == b || a.ParentId != b.ParentId || (a.ParentId == null && a.GroupId != b.GroupId)) return false;
+        var peers = Data.Categories.Where(c => c.ParentId == a.ParentId && (a.ParentId != null || c.GroupId == a.GroupId)).ToList();
+        peers.Remove(a); peers.Insert(peers.IndexOf(b) + (after ? 1 : 0), a);
+        Change(d => { int j = 0; for (int i = 0; i < d.Categories.Count; i++)
+            if (d.Categories[i].ParentId == a.ParentId && (a.ParentId != null || d.Categories[i].GroupId == a.GroupId)) d.Categories[i] = peers[j++]; });
+        return true;
+    }
+    public bool ReorderEntry(string id, string anchorId, bool after)
+    {
+        var a = Data.Entries.FirstOrDefault(e => e.Id == id && e.DeletedAt == null);
+        var b = Data.Entries.FirstOrDefault(e => e.Id == anchorId && e.DeletedAt == null);
+        if (a == null || b == null || a == b || a.CategoryId != b.CategoryId) return false;
+        var order = Data.Entries.OrderBy(e => e.Order).ThenBy(e => e.Title).ToList();
+        bool InScope(Entry e) => e.CategoryId == a.CategoryId && e.DeletedAt == null;
+        var peers = order.Where(InScope).ToList();
+        peers.Remove(a); peers.Insert(peers.IndexOf(b) + (after ? 1 : 0), a);
+        int j = 0;
+        for (int i = 0; i < order.Count; i++) if (InScope(order[i])) order[i] = peers[j++];
+        Change(_ => { for (int i = 0; i < order.Count; i++) order[i].Order = i; });
+        return true;
+    }
+    static Category FindCategory(Library d, string id) =>
+        d.Categories.FirstOrDefault(c => c.Id == id) ?? throw new InvalidOperationException("找不到分类。");
+    static HashSet<string> CategoryTree(Library d, string id) =>
+        d.Categories.Where(c => c.Id == id || c.ParentId == id).Select(c => c.Id).ToHashSet();
+    static void CheckCategoryParent(Library d, string id, string? parentId)
+    {
+        if (parentId != null && (parentId == id || FindCategory(d, parentId).ParentId != null ||
+            d.Categories.Any(c => c.ParentId == id)))
+            throw new InvalidOperationException("分类最多两级，且不能移入自身。");
+    }
+    public void MoveCategory(string id, string? parentId)
+    {
+        if (FindCategory(Data, id).ParentId == parentId) return;
+        Change(d => {
+            var item = FindCategory(d, id);
+            CheckCategoryParent(d, id, parentId);
+            if (d.Categories.Any(c => c.Id != id && c.ParentId == parentId &&
+                string.Equals(c.Name, item.Name, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("目标位置已有同名分类。");
+            d.Categories.Remove(item); item.ParentId = parentId; d.Categories.Add(item);
+        });
+    }
+    public string CopyCategory(string id, string? parentId) => CopyCategoryCore(id,parentId,false,null);
+    string CopyCategoryCore(string id,string? parentId,bool useGroup,string? groupId)
+    {
+        string newId = Guid.NewGuid().ToString("N");
+        Change(d => {
+            var source = FindCategory(d, id);
+            CheckCategoryParent(d, id, parentId);
+            if (useGroup && (source.ParentId!=null || (groupId!=null&&!d.Groups.Any(g=>g.Id==groupId))))
+                throw new InvalidOperationException("找不到目标分组，或选择的不是一级分类。");
+            var destinationGroup=useGroup ? groupId : parentId==null ? source.GroupId : FindCategory(d,parentId).GroupId;
+            var tree = CategoryTree(d, id);
+            var categories = d.Categories.Where(c => tree.Contains(c.Id)).ToArray();
+            var map = categories.ToDictionary(c => c.Id, c => c.Id == id ? newId : Guid.NewGuid().ToString("N"));
+            var name = source.Name;
+            for (int i = 1; d.Categories.Any(c => c.ParentId == parentId && c.GroupId==destinationGroup && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase)); i++)
+                name = source.Name + "（副本" + (i == 1 ? "" : " " + i) + "）";
+            foreach (var item in categories)
+            {
+                var copy = Clone(item); copy.Id = map[item.Id]; copy.ParentId = item.Id == id ? parentId : newId; copy.GroupId = destinationGroup;
+                if (item.Id == id) copy.Name = name;
+                d.Categories.Add(copy);
+            }
+            var entries = d.Entries.OrderBy(e => e.Order).ThenBy(e => e.Title).ToArray();
+            for (int i = 0; i < entries.Length; i++) entries[i].Order = i;
+            foreach (var entry in entries.Where(e => e.DeletedAt == null && tree.Contains(e.CategoryId)))
+            {
+                var copy = Clone(entry); copy.Id = Guid.NewGuid().ToString("N"); copy.CategoryId = map[entry.CategoryId];
+                copy.Order = d.Entries.Count; copy.UsedAt = null; copy.Shortcut = null; d.Entries.Add(copy);
+            }
+        });
+        return newId;
+    }
+    public string DeleteCategoryKeepingEntries(string id, bool trashEntries = false)
+    {
+        string fallback = "";
+        Change(d => {
+            var source = FindCategory(d, id);
+            var tree = CategoryTree(d, id);
+            var target = source.ParentId != null ? FindCategory(d, source.ParentId)
+                : d.Categories.FirstOrDefault(c => c.ParentId == null && c.GroupId == source.GroupId && !tree.Contains(c.Id) && c.Name == "默认话术");
+            if (target == null) { target = new Category { Name = "默认话术", GroupId = source.GroupId }; d.Categories.Add(target); }
+            fallback = target.Id;
+            foreach (var e in d.Entries.Where(e => tree.Contains(e.CategoryId))) { e.CategoryId = target.Id; if(trashEntries && e.DeletedAt==null)e.DeletedAt=DateTime.Now; }
+            if (d.Settings.DefaultCategoryId is string old && tree.Contains(old)) d.Settings.DefaultCategoryId = target.Id;
+            d.Categories.RemoveAll(c => tree.Contains(c.Id));
+        });
+        return fallback;
+    }
+    public IReadOnlyList<Entry> EntriesInCategory(string id, bool includeDescendants = true)
+    {
+        FindCategory(Data, id);
+        var ids = includeDescendants ? CategoryTree(Data, id) : new HashSet<string> { id };
+        return Data.Entries.Where(e => e.DeletedAt == null && ids.Contains(e.CategoryId))
+            .OrderBy(e => e.Order).ThenBy(e => e.Title).Select(e => Clone(e)).ToArray();
+    }
+
+    public string CopyCategoryToGroup(string id,string? groupId) => CopyCategoryCore(id,null,true,groupId);
+    public void MoveCategoryToGroup(string id, string? groupId)
+    {
+        Change(d => {
+            var category = FindCategory(d, id);
+            if (category.ParentId != null) throw new InvalidOperationException("请移动一级分类。");
+            if (groupId != null && !d.Groups.Any(g => g.Id == groupId))
+                throw new InvalidOperationException("找不到目标分组。");
+            if (d.Categories.Any(c => c.Id != id && c.ParentId == null && c.GroupId == groupId &&
+                string.Equals(c.Name, category.Name, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidOperationException("目标分组已有同名分类。");
+            category.GroupId = groupId;
+        });
+    }
+
+    public void DeleteGroupKeepingEntries(string id)
+    {
+        Change(d => {
+            if (d.Groups.RemoveAll(g => g.Id == id) != 1) throw new InvalidOperationException("找不到分组。");
+            foreach (var root in d.Categories.Where(c => c.ParentId == null && c.GroupId == id).ToArray())
+            {
+                var original = root.Name;
+                for (int i = 1; d.Categories.Any(c => c.Id != root.Id && c.ParentId == null && c.GroupId == null &&
+                    string.Equals(c.Name, root.Name, StringComparison.OrdinalIgnoreCase)); i++)
+                    root.Name = original + "（迁入 " + i + "）";
+                root.GroupId = null;
+            }
+        });
+    }
+
     static int SearchScore(Entry entry, string[] tokens, string phrase, string category)
     {
         const StringComparison comparison = StringComparison.OrdinalIgnoreCase;

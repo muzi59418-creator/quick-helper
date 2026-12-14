@@ -63,26 +63,171 @@ public sealed class EntryEditor : AppDialog
         draft = entry != null ? LibraryStore.Clone(entry) : new Entry { CategoryId = cat, Order = store.Data.Entries.Count, Parts = new() { new ContentPart() } };
         Title = isNew ? "新增话术" : "编辑话术"; Width = 650; Height = 710; MinWidth = 500; MinHeight = 640; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         if (isNew) BuildNewEditor();
-        else BuildLegacyEditor();
+        else BuildReferenceEditor();
         RenderParts(); initial = Signature();
         Closing += (_, e) => { if (!committed && Signature() != initial && MessageBox.Show(this, "还有未保存的修改。放弃这些修改吗？", "未保存的内容", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) e.Cancel = true; };
         Closed += (_, _) => editorAssets.FinishDraft();
         AllowDrop = true; DragOver += (_, e) => { e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; }; Drop += (_, e) => { if (e.Data.GetData(DataFormats.FileDrop) is string[] paths) ImportFiles(paths); };
     }
-    void BuildLegacyEditor()
+    void BuildReferenceEditor()
     {
-        var root = new DockPanel { Margin = new Thickness(18) }; Content = root;
-        var head = new StackPanel(); DockPanel.SetDock(head, Dock.Top); root.Children.Add(head);
-        head.Children.Add(new TextBlock { Text = isNew ? "保存一条随手可用的回复" : "整理这条资料", FontSize = 23, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4,0,4,8) });
-        head.Children.Add(Ui.Label("分类"));
-        var categoryRow = new DockPanel(); var newCategory = Ui.Button("＋ 新建分类", AddCategory); DockPanel.SetDock(newCategory,Dock.Right); categoryRow.Children.Add(newCategory); categoryRow.Children.Add(category); head.Children.Add(categoryRow);
-        ReloadCategories(); category.SelectedValue = draft.CategoryId;
-        head.Children.Add(Ui.Label("标题（可不填，将自动取内容开头）")); title.Text = draft.Title; head.Children.Add(title); head.Children.Add(TitlePalette());
-        head.Children.Add(Ui.Label("标签（用空格分隔，便于搜索）")); tags.Text = draft.Tags; head.Children.Add(tags); favorite.IsChecked = draft.Favorite; head.Children.Add(favorite);
-        var toolbar = new WrapPanel(); toolbar.Children.Add(Ui.Button("＋ 文字段", () => { Sync(); draft.Parts.Add(new ContentPart()); RenderParts(); })); toolbar.Children.Add(Ui.Button("＋ 图片", () => AddFiles("image"))); toolbar.Children.Add(Ui.Button("粘贴图片", PasteImage)); toolbar.Children.Add(Ui.Button("＋ 文件", () => AddFiles("file"))); head.Children.Add(toolbar);
-        var bottom = new StackPanel(); DockPanel.SetDock(bottom,Dock.Bottom); root.Children.Add(bottom); bottom.Children.Add(status);
-        var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right }; buttons.Children.Add(Ui.Button("取消", Close)); if (isNew) buttons.Children.Add(Ui.Button("保存并继续新增", () => Save(true))); buttons.Children.Add(Ui.Button("保存", () => Save(false), true)); bottom.Children.Add(buttons);
-        root.Children.Add(new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = parts });
+        Width = 600; Height = 620; MinWidth = 560; MinHeight = 450;
+        Title = "修改话术内容"; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.CanResize;
+        ShowInTaskbar = false; Background = Paper; Foreground = Dark; FontSize = 13;
+        UseLayoutRounding = true; SnapsToDevicePixels = true;
+        System.Windows.Shell.WindowChrome.SetWindowChrome(this,new System.Windows.Shell.WindowChrome {
+            CaptionHeight = 32, ResizeBorderThickness = new Thickness(5), GlassFrameThickness = new Thickness(0), CornerRadius = new CornerRadius(0)
+        });
+        var frame = new Border { BorderBrush = Green, BorderThickness = new Thickness(1), Background = Paper };
+        var root = new DockPanel(); frame.Child = root; Content = frame;
+        var bar = new DockPanel { Background = Green, Height = 32 };
+        DockPanel.SetDock(bar,Dock.Top); root.Children.Add(bar);
+        void Chrome(string glyph,string name,Action action)
+        {
+            var b = EditorButton(glyph,action,true,true);
+            b.Width=24; b.Margin=new Thickness(0); b.Padding=new Thickness(0); b.FontSize=17;
+            LabelControl(b,name); b.ToolTip=name;
+            System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(b,true);
+            DockPanel.SetDock(b,Dock.Right); bar.Children.Add(b);
+        }
+        Chrome("×","关闭",Close);
+        Chrome("□","最大化或还原",() => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
+        Chrome("−","最小化",() => WindowState = WindowState.Minimized);
+        var brand = new StackPanel { Orientation=Orientation.Horizontal, Margin=new Thickness(10,0,0,0), VerticalAlignment=VerticalAlignment.Center };
+        brand.Children.Add(new Image { Source=new System.Windows.Media.Imaging.BitmapImage(new Uri("pack://application:,,,/Assets/quick-helper.ico")),Width=15,Height=15,Margin=new Thickness(0,0,6,0) });
+        brand.Children.Add(new TextBlock { Text=Title,Foreground=Brushes.White,VerticalAlignment=VerticalAlignment.Center });
+        bar.Children.Add(brand);
+
+        var form = new DockPanel { Margin = new Thickness(16,14,16,15) }; root.Children.Add(form);
+        var head = new StackPanel(); DockPanel.SetDock(head,Dock.Top); form.Children.Add(head);
+        head.Children.Add(new TextBlock { Text="说明：当前为个人话术，仅保存在本机。", Foreground=EditorColor(147,147,147), FontSize=12,Margin=new Thickness(0,2,0,14) });
+        var titleLabel = Caption("话术标题（可不填）"); titleLabel.Margin=new Thickness(0,0,0,4); head.Children.Add(titleLabel);
+        ReloadCategories(); category.SelectedValue=draft.CategoryId; title.Text=draft.Title; tags.Text=draft.Tags; favorite.IsChecked=draft.Favorite;
+        var titleRow=new Grid { Margin=new Thickness(0,0,0,16) };
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition());
+        titleRow.ColumnDefinitions.Add(new ColumnDefinition { Width=GridLength.Auto });
+        title.Height=32; title.Margin=new Thickness(0); title.Padding=new Thickness(7,5,28,3); title.BorderBrush=Pale;
+        LabelControl(title,"话术标题");
+        var titleBox=new Grid { Margin=new Thickness(0,0,14,0) }; titleBox.Children.Add(title);
+        var clear=EditorButton("⊗",title.Clear,flat:true); clear.HorizontalAlignment=HorizontalAlignment.Right;
+        clear.Foreground=EditorColor(168,175,179); clear.Width=29; clear.Margin=new Thickness(0,0,4,0); clear.Padding=new Thickness(0); clear.FontSize=17;
+        LabelControl(clear,"清空标题"); titleBox.Children.Add(clear); titleRow.Children.Add(titleBox);
+        var palette=new StackPanel { Orientation=Orientation.Horizontal, VerticalAlignment=VerticalAlignment.Center };
+        string[] swatches={"#FFFFFF","#FF8938","#168BF8","#EE67FA","#AB60F5","#42BF26","#F27D92","#00AFB4","#C99566","#5B6975"};
+        for(int i=0;i<ReplyTitleColors.Options.Count;i++)
+        {
+            var (id,name,_) = ReplyTitleColors.Options[i];
+            var chip=EditorButton("",() => { draft.TitleColor=id.Length==0 ? null : id; UpdateTitlePalette(); });
+            chip.Width=24; chip.Height=24; chip.MinHeight=24; chip.Padding=new Thickness(0); chip.Margin=new Thickness(0,0,i==swatches.Length-1?0:4,0);
+            chip.Background=(Brush)new BrushConverter().ConvertFromInvariantString(swatches[i])!; chip.Foreground=id.Length==0?Brushes.Black:Brushes.White;
+            chip.FontWeight=FontWeights.Bold; chip.FontSize=16; LabelControl(chip,name); chip.ToolTip=name;
+            colorButtons.Add((chip,id)); palette.Children.Add(chip);
+        }
+        Grid.SetColumn(palette,1); titleRow.Children.Add(palette); head.Children.Add(titleRow); UpdateTitlePalette();
+
+        var toolRow = new DockPanel { Margin=new Thickness(0,0,0,4) };
+        var label = Caption("话术内容"); label.Margin=new Thickness(0); label.VerticalAlignment=VerticalAlignment.Center;
+        DockPanel.SetDock(label,Dock.Left); toolRow.Children.Add(label);
+        var tools=new StackPanel { Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right };
+        Button Tool(string icon,string name,Action action)
+        {
+            var b=EditorButton(name,action,flat:true); b.Margin=new Thickness(2,0,0,0); b.Padding=new Thickness(2,0,2,0); b.MinHeight=24;
+            var face=new StackPanel { Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center };
+            face.Children.Add(new TextBlock { Text=icon,FontSize=16, FontFamily=new FontFamily("Segoe UI Emoji"),Margin=new Thickness(0,0,3,0),VerticalAlignment=VerticalAlignment.Center });
+            face.Children.Add(new TextBlock { Text=name,FontSize=13,TextDecorations=TextDecorations.Underline,VerticalAlignment=VerticalAlignment.Center });
+            b.Content=face; LabelControl(b,name); tools.Children.Add(b); return b;
+        }
+        void Choices(Button b,params string[] values)
+        {
+            var menu=new ContextMenu { PlacementTarget=b, Placement=System.Windows.Controls.Primitives.PlacementMode.Bottom };
+            foreach(var value in values) { var item=new MenuItem { Header=value }; item.Click+=(_,_) => InsertInline(value); menu.Items.Add(item); }
+            b.Click+=(_,_)=>menu.IsOpen=true;
+        }
+        Choices(Tool("🙂","表情",()=>{}),"🙂","😊","👍","🎉","🙏","✅");
+        Tool("▦","日期",()=>InsertInline(DateTime.Today.ToString("yyyy/M/d",System.Globalization.CultureInfo.InvariantCulture)));
+        var pic=Tool("🖼","图片",()=>AddFiles("image"));
+        var pictureMenu=new ContextMenu(); var paste=new MenuItem { Header="粘贴图片" }; paste.Click+=(_,_)=>PasteImage(); pictureMenu.Items.Add(paste); pic.ContextMenu=pictureMenu;
+        Choices(Tool("Ⓣ","颜文字",()=>{}),"(◕‿◕)","(＾▽＾)","( •̀ ω •́ )✧","(づ￣ ³￣)づ");
+        Tool("📎","文件",()=>AddFiles("file"));
+        Tool("▤","添加分段",()=>AddBodySection().Focus());
+        toolRow.Children.Add(tools); head.Children.Add(toolRow);
+
+        var foot=new StackPanel { Margin=new Thickness(0,21,0,0) }; DockPanel.SetDock(foot,Dock.Bottom); form.Children.Add(foot);
+        status.Margin=new Thickness(0,0,0,4); status.Visibility=Visibility.Visible; status.LayoutUpdated+=(_,_) => { var wanted=status.Text.Length==0?Visibility.Collapsed:Visibility.Visible; if(status.Visibility!=wanted)status.Visibility=wanted; };
+        foot.Children.Add(status);
+        var actions=new DockPanel(); foot.Children.Add(actions);
+        var buttons=new StackPanel { Orientation=Orientation.Horizontal };
+        var cancel=EditorButton("取消",Close); cancel.Width=64; cancel.Margin=new Thickness(0,0,16,0); cancel.Foreground=Green; cancel.BorderBrush=Green;
+        var confirm=EditorButton("确定",()=>Save(false),true); confirm.Width=64; confirm.Margin=new Thickness(0);
+        confirm.BorderBrush=Green; buttons.Children.Add(cancel); buttons.Children.Add(confirm);
+        DockPanel.SetDock(buttons,Dock.Right); actions.Children.Add(buttons);
+        var hot=EditorButton("⌨ 自定义快捷键",()=>{
+            try{ if(MainWindow.TryEditShortcut(this,store,draft,out var result))draft.Shortcut=result; }
+            catch(Exception ex){Ui.Error(this,ex);}
+        },flat:true);
+        hot.Margin=new Thickness(0); hot.Padding=new Thickness(0); hot.Foreground=EditorColor(231,100,26); hot.ToolTip="为这一条话术设置快捷键";
+        DockPanel.SetDock(hot,Dock.Left); actions.Children.Add(hot);
+        actions.Children.Add(new TextBlock { Text="图片和文件仅保存在本机，不会同步。",FontSize=12,Foreground=EditorColor(147,147,147),VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis });
+        composeScroll=new ScrollViewer { VerticalScrollBarVisibility=ScrollBarVisibility.Auto, HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Background=Brushes.White,Content=parts };
+        form.Children.Add(new Border { Background=Brushes.White,BorderBrush=Pale,BorderThickness=new Thickness(1),Child=composeScroll });
+
+        var more=new ContextMenu();
+        var details=new MenuItem { Header="分类和标签" };
+        details.Click+=(_,_)=>EditMetadata();
+        more.Items.Add(details); titleBox.ContextMenu=more; bar.ContextMenu=more;
+    }
+
+    void EditMetadata()
+    {
+        Sync();
+        var w=new AppDialog { Owner=this,Title="话术属性",Width=360,Height=264,WindowStartupLocation=WindowStartupLocation.CenterOwner,ResizeMode=ResizeMode.NoResize };
+        var panel=new StackPanel { Margin=new Thickness(14) };
+        var cat=new ComboBox { ItemsSource=category.ItemsSource,DisplayMemberPath="Name",SelectedValuePath="Id",SelectedValue=category.SelectedValue };
+        var tagBox=new TextBox { Text=tags.Text }; var star=new CheckBox { Content="收藏",IsChecked=favorite.IsChecked,Margin=new Thickness(4,8,0,4) };
+        panel.Children.Add(Ui.Label("分类")); panel.Children.Add(cat); panel.Children.Add(Ui.Label("标签")); panel.Children.Add(tagBox);
+        panel.Children.Add(EditorButton("确定",()=>{ category.SelectedValue=cat.SelectedValue; tags.Text=tagBox.Text; favorite.IsChecked=star.IsChecked; w.DialogResult=true; },true));
+        w.Content=panel; w.ShowDialog();
+    }
+
+    void RenderReferenceParts()
+    {
+        parts.Margin=new Thickness(7,9,8,8);
+        foreach(var p in draft.Parts.ToList())
+        {
+            var row=new DockPanel { Margin=new Thickness(0,p.Kind=="text"?0:5,0,p.Kind=="text"?1:4), LastChildFill=true };
+            var hint=new TextBlock { Text=p==draft.Parts.First()?"▣":"",Width=19,Foreground=EditorColor(114,106,54),FontSize=12,Margin=new Thickness(0,3,0,0) };
+            DockPanel.SetDock(hint,Dock.Left); row.Children.Add(hint);
+            var menu=new ContextMenu();
+            void Item(string label,Action action) { var item=new MenuItem { Header=label }; item.Click+=(_,_)=>action(); menu.Items.Add(item); }
+            if(p.Kind=="text")
+            {
+                var box=RegisterBody(new TextBox { Text=p.Text,Tag=p,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,MinHeight=24,
+                    Background=Brushes.White,BorderThickness=new Thickness(0),Padding=new Thickness(0,1,0,2),Margin=new Thickness(0),FontSize=14,
+                    VerticalScrollBarVisibility=ScrollBarVisibility.Disabled });
+                CommandManager.AddPreviewExecutedHandler(box,(_,args)=> { if(args.Command==ApplicationCommands.Paste && Clipboard.ContainsImage()) { args.Handled=true; PasteImage(); } });
+                foreach(var (label,command) in new[] { ("剪切",ApplicationCommands.Cut),("复制",ApplicationCommands.Copy),("粘贴",ApplicationCommands.Paste) })
+                    menu.Items.Add(new MenuItem { Header=label,Command=command,CommandTarget=box });
+                menu.Items.Add(new Separator()); box.ContextMenu=menu; row.Children.Add(box);
+            }
+            else if(p.Kind=="image")
+            {
+                try
+                {
+                    var image=new Image { Source=MainWindow.LoadBitmap(store.AssetPath(p),360),MaxWidth=128,MaxHeight=75,Stretch=Stretch.Uniform,HorizontalAlignment=HorizontalAlignment.Left,ToolTip=p.Name };
+                    LabelControl(image,p.Name); image.ContextMenu=menu; row.Children.Add(image);
+                }
+                catch { row.Children.Add(new TextBlock { Text="图片缺失："+p.Name }); }
+                Item("替换图片",()=>ReplaceAsset(p));
+            }
+            else
+            {
+                var chip=new TextBlock { Text="📎 "+p.Name,Foreground=Dark,TextWrapping=TextWrapping.Wrap };
+                chip.ContextMenu=menu; row.Children.Add(chip); Item("替换文件",()=>ReplaceAsset(p));
+            }
+            Item("上移",()=>Move(p,-1)); Item("下移",()=>Move(p,1));
+            Item("移除这一段",()=>{ Sync(); editorAssets.Remove(draft,p); if(draft.Parts.Count==0)draft.Parts.Add(new ContentPart()); RenderParts(); });
+            row.ContextMenu=menu; parts.Children.Add(row);
+        }
     }
 
     static Brush EditorColor(byte r, byte g, byte b) => new SolidColorBrush(Color.FromRgb(r,g,b));
@@ -235,7 +380,7 @@ public sealed class EntryEditor : AppDialog
         buttons.Children.Add(EditorButton("确定",() => Save(false),primary:true));
         DockPanel.SetDock(buttons,Dock.Right); actions.Children.Add(buttons);
         favorite.Content = "收藏"; favorite.Margin = new Thickness(0,0,6,0); favorite.VerticalAlignment = VerticalAlignment.Center;
-        DockPanel.SetDock(favorite,Dock.Left); actions.Children.Add(favorite);
+
         actions.Children.Add(new TextBlock { Text = "支持拖入附件", Foreground = Muted, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
         foot.Children.Add(actions);
 
@@ -246,7 +391,7 @@ public sealed class EntryEditor : AppDialog
     {
         var row = new WrapPanel { Margin = new Thickness(0,0,0,8) };
         var label = Caption("标题高亮"); label.Margin = new Thickness(0,4,8,0); row.Children.Add(label);
-        foreach (var (id,name,hex) in ReplyTitleColors.Options)
+        foreach (var (id,name,hex) in ReplyTitleColors.Options.Where(o=>o.Id!="pink"))
         {
             var button = EditorButton("",() => { draft.TitleColor = id.Length == 0 ? null : id; UpdateTitlePalette(); });
             button.Width = 24; button.Height = 23; button.MinHeight = 23; button.Padding = new Thickness(0);
@@ -305,7 +450,7 @@ public sealed class EntryEditor : AppDialog
         {
             var image = Clipboard.GetImage();
             if (image == null) { status.Text = "剪贴板中没有图片。请先复制图片，或使用“＋ 图片”选择文件。"; return; }
-            Sync(); draft.Parts.Add(editorAssets.AddImage(image)); RenderParts(); status.Text = "图片已加入，保存后生效。";
+            Sync(); InsertAttachments(new[] { editorAssets.AddImage(image) }); RenderParts(); status.Text = "图片已加入，保存后生效。";
         }
         catch (Exception ex) { status.Text = "无法读取剪贴板图片：" + ex.Message; }
     }
@@ -327,7 +472,6 @@ public sealed class EntryEditor : AppDialog
     }
     TextBox RegisterBody(TextBox box)
     {
-        if (!isNew) return box;
         bodyInputs.Add(box);
         box.GotKeyboardFocus += (_,_) => lastBody = box;
         return box;
@@ -350,6 +494,7 @@ public sealed class EntryEditor : AppDialog
     void RenderParts()
     {
         parts.Children.Clear(); bodyInputs.Clear(); lastBody = null;
+        if (!isNew) { RenderReferenceParts(); return; }
         if (isNew && draft.Parts.Count == 1 && draft.Parts[0].Kind == "text")
         {
             var p = draft.Parts[0];
@@ -378,10 +523,29 @@ public sealed class EntryEditor : AppDialog
     {
         var dialog = new OpenFileDialog { Multiselect = true, Filter = kind == "image" ? "图片|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff" : "所有文件|*.*" }; if (dialog.ShowDialog(this) == true) ImportFiles(dialog.FileNames, kind);
     }
+    void InsertAttachments(IReadOnlyList<ContentPart> attachments)
+    {
+        if (attachments.Count == 0) return;
+        if (!isNew && lastBody?.Tag is ContentPart active && draft.Parts.Contains(active))
+        {
+            var index = draft.Parts.IndexOf(active);
+            int caret = Math.Clamp(lastBody.CaretIndex, 0, active.Text.Length);
+            // Keep the original text on both sides; split only at the caret.
+            if (caret == 0) { draft.Parts.InsertRange(index, attachments); return; }
+            var tail = active.Text[caret..];
+            active.Text = active.Text[..caret];
+            draft.Parts.InsertRange(index+1, attachments);
+            if (tail.Length > 0) draft.Parts.Insert(index+1+attachments.Count,new ContentPart { Text=tail });
+            return;
+        }
+        draft.Parts.AddRange(attachments);
+    }
     void ImportFiles(IEnumerable<string> paths, string? forcedKind = null)
     {
         Sync();
-        foreach (var path in paths) try { var kind = forcedKind ?? (new[] { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff" }.Contains(Path.GetExtension(path).ToLowerInvariant()) ? "image" : "file"); draft.Parts.Add(editorAssets.Import(path,kind)); } catch (Exception ex) { status.Text = ex.Message; }
+        var imported=new List<ContentPart>();
+        foreach (var path in paths) try { var kind = forcedKind ?? (new[] { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff" }.Contains(Path.GetExtension(path).ToLowerInvariant()) ? "image" : "file"); imported.Add(editorAssets.Import(path,kind)); } catch (Exception ex) { status.Text = ex.Message; }
+        InsertAttachments(imported);
         RenderParts();
     }
     void Save(bool more)
@@ -462,27 +626,141 @@ public sealed class CategoryDialog : AppDialog
 }
 public sealed class SettingsDialog : AppDialog
 {
-    public SettingsDialog(LibraryStore store)
+    public SettingsDialog(LibraryStore store, Action? importText = null, Action? exportText = null, Action? backup = null, Action? restore = null, string initialPage = "常用设置")
     {
-        Title = "设置"; Width = 480; Height = 580; WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        var root = new StackPanel { Margin = new Thickness(20) }; Content = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        root.Children.Add(new TextBlock { Text = "按你的习惯使用", FontSize = 23, Margin = new Thickness(4,0,4,12) });
-        var s = store.Data.Settings;
-        var theme = new ComboBox
+        Title = "设置"; Width = 588; Height = 594; MinWidth = 530; MinHeight = 440;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner; WindowStyle = WindowStyle.None;
+        System.Windows.Shell.WindowChrome.SetWindowChrome(this,new System.Windows.Shell.WindowChrome { CaptionHeight=32, ResizeBorderThickness=new Thickness(4), GlassFrameThickness=new Thickness(0) });
+        Brush green = new SolidColorBrush(Color.FromRgb(0,174,80)), paper = new SolidColorBrush(Color.FromRgb(243,243,243)),
+            edge = new SolidColorBrush(Color.FromRgb(195,213,216)), selected = new SolidColorBrush(Color.FromRgb(178,67,13));
+        var root = new DockPanel { Background=paper };
+        Content = new Border { BorderBrush=green, BorderThickness=new Thickness(1), Child=root };
+        var title = new DockPanel { Height=32, Background=green };
+        DockPanel.SetDock(title,Dock.Top); root.Children.Add(title);
+        foreach (var (glyph,name,action) in new (string,string,Action)[] { ("×","关闭",Close), ("−","最小化",()=>WindowState=WindowState.Minimized) })
         {
-            ItemsSource = new[] { "经典绿（默认）", "玻璃黏土 · 奶莓薄荷" },
-            SelectedIndex = Preferences.NormalizeTheme(s.Theme) == Preferences.ClayGlassTheme ? 1 : 0,
-        };
-        System.Windows.Automation.AutomationProperties.SetName(theme, "界面主题");
-        root.Children.Add(Ui.Label("界面主题")); root.Children.Add(theme);
-        string[] doubleClickValues = { "preview", "copy", "fill" };
-        var doubleClick = new ComboBox { ItemsSource = new[] { "仅预览", "复制文字", "填入聊天框（不发送）" }, SelectedIndex = Array.IndexOf(doubleClickValues,s.DoubleClickAction) };
-        root.Children.Add(Ui.Label("双击话术时")); root.Children.Add(doubleClick);
-        var side = new ComboBox { ItemsSource = new[] { "右侧", "左侧" }, SelectedIndex = s.Side == "right" ? 0 : 1 }; root.Children.Add(Ui.Label("吸附位置（空间不够时自动换边）")); root.Children.Add(side);
-        var font = new ComboBox { ItemsSource = new[] { 12d,13,14,16,18,20 }, SelectedItem = s.FontSize }; root.Children.Add(Ui.Label("正文与输入字号（按钮保持紧凑）")); root.Children.Add(font);
-        var send = new CheckBox { Content = "开启直接发送（仅对已验收目标有效）", IsChecked = s.DirectSend, Margin = new Thickness(4,16,4,4) }; root.Children.Add(send); root.Children.Add(Ui.Label("当前微信、企业微信、钉钉尚未完成直接发送验收，请使用“填入”，检查内容后手动发送。内置本地测试会话可用于验证发送流程；图片、文件仍需在聊天软件中确认。"));
-        var toggle = new TextBox { Text = s.ToggleHotkey }; root.Children.Add(Ui.Label("显示 / 隐藏快捷键")); root.Children.Add(toggle);
-        var search = new TextBox { Text = s.SearchHotkey }; root.Children.Add(Ui.Label("呼出搜索快捷键")); root.Children.Add(search); root.Children.Add(Ui.Label("格式示例：Ctrl+Alt+K。占用时会在主窗口提示。"));
-        root.Children.Add(Ui.Button("保存设置", () => { try { if (!DesktopLink.ParseHotkey(toggle.Text,out var tm,out var tk) || !DesktopLink.ParseHotkey(search.Text,out var sm,out var sk)) throw new InvalidOperationException("快捷键格式不正确。"); if (tm == sm && tk == sk) throw new InvalidOperationException("两个快捷键不能相同。"); store.Change(d => { d.Settings.Theme = theme.SelectedIndex == 1 ? Preferences.ClayGlassTheme : Preferences.GreenTheme; d.Settings.Side = side.SelectedIndex == 0 ? "right" : "left"; d.Settings.FontSize = font.SelectedItem is double v ? v : 13; d.Settings.DirectSend = send.IsChecked == true; d.Settings.DoubleClickAction = doubleClick.SelectedIndex >= 0 ? doubleClickValues[doubleClick.SelectedIndex] : "preview"; d.Settings.ToggleHotkey = toggle.Text; d.Settings.SearchHotkey = search.Text; }); DialogResult = true; } catch (Exception ex) { Ui.Error(this,ex); } },true));
+            var button = new Button { Content=glyph, Background=green, Foreground=Brushes.White, BorderThickness=new Thickness(0), Padding=new Thickness(0), Margin=new Thickness(0), Width=25 };
+            System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(button,true);
+            System.Windows.Automation.AutomationProperties.SetName(button,name);
+            button.Click += (_,_)=>action(); DockPanel.SetDock(button,Dock.Right); title.Children.Add(button);
+        }
+        title.Children.Add(new TextBlock { Text="设置", Foreground=Brushes.White, VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(11,0,0,0) });
+        var rail = new StackPanel { Margin=new Thickness(5,4,5,4) };
+        var left = new Border { Width=98, BorderThickness=new Thickness(0,0,1,0), BorderBrush=edge, Child=rail };
+        DockPanel.SetDock(left,Dock.Left); root.Children.Add(left);
+        var right = new DockPanel { Margin=new Thickness(16,10,16,10) }; root.Children.Add(right);
+        var footer = new StackPanel { Orientation=Orientation.Horizontal, HorizontalAlignment=HorizontalAlignment.Right };
+        DockPanel.SetDock(footer,Dock.Bottom); right.Children.Add(footer);
+        var body = new ScrollViewer { VerticalScrollBarVisibility=ScrollBarVisibility.Auto }; right.Children.Add(body);
+        var buttons = new Dictionary<string,Button>();
+        var pages = new Dictionary<string,StackPanel>();
+        void ShowPage(string id)
+        {
+            body.Content=pages[id]; body.ScrollToTop();
+            foreach (var pair in buttons)
+            {
+                bool active=pair.Key==id;
+                pair.Value.Foreground=active ? selected : Brushes.Black;
+                pair.Value.FontWeight=active ? FontWeights.SemiBold : FontWeights.Normal;
+                System.Windows.Automation.AutomationProperties.SetItemStatus(pair.Value,active ? "当前页" : "");
+            }
+        }
+        StackPanel Page(string name)
+        {
+            var p = new StackPanel(); pages.Add(name,p);
+            p.Children.Add(new TextBlock { Text=name, FontWeight=FontWeights.SemiBold, Margin=new Thickness(0,0,0,4) });
+            var b = new Button { Content=name, Background=paper, Foreground=Brushes.Black, BorderThickness=new Thickness(0),
+                Padding=new Thickness(2,6,2,6), Margin=new Thickness(0,1,0,1) };
+            b.Click += (_,_)=>ShowPage(name); rail.Children.Add(b); buttons.Add(name,b); return p;
+        }
+        void Field(StackPanel p,string label,FrameworkElement field)
+        {
+            p.Children.Add(Ui.Label(label)); field.Width=255; field.HorizontalAlignment=HorizontalAlignment.Left;
+            System.Windows.Automation.AutomationProperties.SetName(field,label); p.Children.Add(field);
+        }
+        void ActionButton(StackPanel p,string name,Action? action)
+        {
+            if (action==null) return;
+            var b=Ui.Button(name,()=>{Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,action); Close();},true);
+            b.HorizontalAlignment=HorizontalAlignment.Left; p.Children.Add(b);
+        }
+
+        var s=store.Data.Settings;
+        string[] clickValues={"preview","copy","fill"};
+        var common=Page("常用设置");
+        var click=new ComboBox { ItemsSource=new[]{"仅预览","复制文字","填入聊天框（不发送）"}, SelectedIndex=Array.IndexOf(clickValues,s.DoubleClickAction) };
+        Field(common,"双击话术时",click);
+        var send=new CheckBox { Content="开启直接发送（仅限已验收的本地测试会话）", IsChecked=s.DirectSend, Margin=new Thickness(4,14,4,4) };
+        common.Children.Add(send); common.Children.Add(Ui.Label("微信、企业微信、钉钉请先填入草稿并核对，再手动发送。"));
+        var ui=Page("界面设置");
+        var theme=new ComboBox { ItemsSource=new[]{"经典绿（默认）","玻璃黏土 · 奶莓薄荷"}, SelectedIndex=Preferences.NormalizeTheme(s.Theme)==Preferences.ClayGlassTheme ? 1 : 0 };
+        var font=new ComboBox { ItemsSource=new double[]{12,13,14,16,18,20}, SelectedItem=s.FontSize };
+        Field(ui,"界面主题",theme); Field(ui,"正文与输入字号",font);
+        var showSearch = new CheckBox { Content="显示底部搜索框", IsChecked=s.ShowSearchBox, Margin=new Thickness(4,12,4,4) };
+        ui.Children.Add(showSearch);
+        var railHeight = new Slider { Minimum=90, Maximum=700, TickFrequency=10, IsSnapToTickEnabled=false, Value=s.CategoryRailHeight, AutoToolTipPlacement=System.Windows.Controls.Primitives.AutoToolTipPlacement.TopLeft };
+        Field(ui,"分类区高度（像素）",railHeight);
+        var attach=Page("吸附设置");
+        var side=new ComboBox { ItemsSource=new[]{"右侧","左侧"}, SelectedIndex=s.Side=="right" ? 0 : 1 };
+        Field(attach,"优先吸附位置（空间不够时自动换边）",side);
+        var follow=new CheckBox { Content="自动跟随聊天软件", IsChecked=s.AutoAttach, Margin=new Thickness(4,12,4,4) };
+        attach.Children.Add(follow);
+        if (importText!=null || restore!=null)
+        {
+            var p=Page("导入数据"); p.Children.Add(Ui.Label("导入 Excel / CSV 文字表格，或从备份恢复话术与附件。恢复前会保留现有资料的备份。"));
+            ActionButton(p,"导入文字表格",importText); ActionButton(p,"从完整备份恢复",restore);
+        }
+        if (exportText!=null || backup!=null)
+        {
+            var p=Page("导出数据"); p.Children.Add(Ui.Label("CSV 仅含文字，完整备份会包含图片和文件。"));
+            ActionButton(p,"导出文字表格（CSV）",exportText); ActionButton(p,"创建完整备份（含附件）",backup);
+        }
+        var keys=Page("快捷键");
+        var toggle=new TextBox { Text=s.ToggleHotkey }; var search=new TextBox { Text=s.SearchHotkey };
+        Field(keys,"显示 / 隐藏助手",toggle); Field(keys,"呼出搜索",search);
+        keys.Children.Add(Ui.Label("格式示例：Ctrl+Alt+K。占用时会在主窗口提示。"));
+        var cache=Page("缓存管理");
+        var cachePath=Path.Combine(store.Root,"transfer-cache");
+        cache.Children.Add(Ui.Label("这里存放发送前生成的附件副本，不是话术原件。不会自动清理。"));
+        var cacheButton=Ui.Button("打开附件缓存目录",()=>{
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(cachePath){UseShellExecute=true}); }
+            catch(Exception ex){Ui.Error(this,ex);}
+        });
+        cacheButton.HorizontalAlignment=HorizontalAlignment.Left;
+        cacheButton.IsEnabled=Directory.Exists(cachePath);
+        if(!cacheButton.IsEnabled) cache.Children.Add(Ui.Label("当前没有附件缓存。"));
+        cache.Children.Add(cacheButton);
+        var about=Page("关于");
+        about.Children.Add(Ui.Label("个人话术助手 · 本地版"));
+        about.Children.Add(Ui.Label("版本 "+(typeof(SettingsDialog).Assembly.GetName().Version?.ToString(3) ?? "未知")));
+        var open=Ui.Button("打开资料保存位置",()=>{
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(store.Root){UseShellExecute=true}); }
+            catch(Exception ex){Ui.Error(this,ex);}
+        });
+        open.HorizontalAlignment=HorizontalAlignment.Left; about.Children.Add(open);
+
+        footer.Children.Add(Ui.Button("取消",Close));
+        footer.Children.Add(Ui.Button("保存设置",()=>{
+            try
+            {
+                if(!DesktopLink.ParseHotkey(toggle.Text,out var tm,out var tk) || !DesktopLink.ParseHotkey(search.Text,out var sm,out var sk))
+                { ShowPage("快捷键"); throw new InvalidOperationException("快捷键格式不正确。"); }
+                if(tm==sm && tk==sk) { ShowPage("快捷键"); throw new InvalidOperationException("两个快捷键不能相同。"); }
+                store.Change(d=>{
+                    d.Settings.Side=side.SelectedIndex==0 ? "right" : "left";
+                    d.Settings.AutoAttach=follow.IsChecked==true;
+                    d.Settings.ShowSearchBox=showSearch.IsChecked==true;
+                    d.Settings.CategoryRailHeight=railHeight.Value;
+                    d.Settings.FontSize=font.SelectedItem is double v ? v : s.FontSize;
+                    d.Settings.Theme=theme.SelectedIndex==1 ? Preferences.ClayGlassTheme : Preferences.GreenTheme;
+                    d.Settings.DirectSend=send.IsChecked==true;
+                    d.Settings.DoubleClickAction=click.SelectedIndex>=0 ? clickValues[click.SelectedIndex] : "preview";
+                    d.Settings.ToggleHotkey=toggle.Text; d.Settings.SearchHotkey=search.Text;
+                });
+                DialogResult=true;
+            }
+            catch(Exception ex){ Ui.Error(this,ex); }
+        },true));
+        ShowPage(buttons.ContainsKey(initialPage)?initialPage:"常用设置");
     }
 }

@@ -52,7 +52,7 @@ public partial class MainWindow : Window
         var s = store.Data.Settings; ThemeResources.ApplyMain(this, s.Theme); Width = s.Width; Height = s.Height; Left = s.Left; Top = s.Top; FontSize = s.FontSize;
         dockWidth = new DockWidthPreference(Width);
         windowHeight = new WindowHeightPreference(Height);
-        AutoAttach.IsChecked = s.AutoAttach; RefreshCategories(); ready = true; Refresh();
+        AutoAttach.IsChecked = s.AutoAttach; RefreshCategories(); ready = true; SetupOptimizationInteractions(); Refresh();
         RootLayout.SizeChanged += (_, _) => UpdateDensity();
         SourceInitialized += (_, _) => { handle = new WindowInteropHelper(this).Handle; HwndSource.FromHwnd(handle)?.AddHook(WndProc); RegisterKeys(); if (enableWeChatQa || visibleDraftTrial) { weChatQa = new WeChatDraftQa(handle, enableWeChatQa); QaTextButton.Visibility = enableWeChatQa ? Visibility.Visible : Visibility.Collapsed; ConfirmTrialChat.Visibility = visibleDraftTrial ? Visibility.Visible : Visibility.Collapsed; } };
         timer.Tick += Tick;
@@ -61,7 +61,7 @@ public partial class MainWindow : Window
         Loaded += RestoreWindowPosition;
         LocationChanged += (_, _) => RememberNormalPosition();
         Closing += (_, _) => SaveWindowSettings();
-        PreviewKeyDown += (_, e) => { if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { SearchBox.Focus(); e.Handled = true; } if (e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control) { Edit(null); e.Handled = true; } if (e.Key == Key.Escape && SearchBox.Text.Length > 0) { SearchBox.Clear(); e.Handled = true; } };
+        PreviewKeyDown += (_, e) => { if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { FocusSearch(); e.Handled = true; } if (e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control) { Edit(null); e.Handled = true; } if (e.Key == Key.Escape && SearchBox.Text.Length > 0) { SearchBox.Clear(); e.Handled = true; } };
         // WPF resolves the attached ContextMenu before raising ContextMenuOpening.
         // Refresh the existing popup, rather than replacing it and leaving the first opening empty.
         EntryList.ContextMenu = new ContextMenu();
@@ -104,11 +104,12 @@ public partial class MainWindow : Window
             d.Settings.WindowTopPixels = position.Y;
         });
     }
-    void Status(string text) { StatusLabel.Text = text; StatusLabel.ToolTip = text; }
+    void Status(string text) { if (text is "已保存到本机。" or "已保存在本机。") text = ""; StatusLabel.Text = text; StatusLabel.ToolTip = text; }
     void UpdateDensity()
     {
         PreviewScroll.MaxHeight = RootLayout.ActualHeight < 560 ? 42 : 115;
-        CategoryRail.MaxHeight = RootLayout.ActualHeight < 540 ? 68 : 106;
+        CategoryRail.MaxHeight = CategoryRail.Parent is ScrollViewer rail ? double.PositiveInfinity : 106;
+        if (CategoryRail.Parent is ScrollViewer scroller) scroller.MaxHeight = Math.Min(store.Data.Settings.CategoryRailHeight,Math.Max(45,RootLayout.ActualHeight/3));
     }
     void ContentTab_Click(object sender, RoutedEventArgs e) =>
         TypeFilter.SelectedIndex = ReferenceEquals(sender, ImageTab) ? 1 : ReferenceEquals(sender, FileTab) ? 2 : 0;
@@ -122,20 +123,9 @@ public partial class MainWindow : Window
             tab.Foreground = ReferenceEquals(tab,active) ? ThemeResources.BrushFor(this, "SelectedTabInk") : ThemeResources.BrushFor(this, "BarInk");
         }
     }
-    void LocalScope_Click(object sender, RoutedEventArgs e) => CategoryFilter.SelectedValue = "all";
+    void LocalScope_Click(object sender, RoutedEventArgs e) { groupScope = null; RefreshCategories("all"); Refresh(); }
     void FavoriteScope_Click(object sender, RoutedEventArgs e) => CategoryFilter.SelectedValue = "favorites";
-    void ScopeMenu_Click(object sender, RoutedEventArgs e)
-    {
-        var menu = new ContextMenu { PlacementTarget = ScopePicker, Placement = PlacementMode.Bottom };
-        if (CategoryFilter.ItemsSource is IEnumerable<Category> categories)
-            foreach (var category in categories)
-            {
-                var item = new MenuItem { Header=category.Name, IsCheckable=true, IsChecked=category.Id==CurrentCategory };
-                item.Click += (_,_) => CategoryFilter.SelectedValue=category.Id;
-                menu.Items.Add(item);
-            }
-        menu.IsOpen = true;
-    }
+    void ScopeMenu_Click(object sender, RoutedEventArgs e) => SelectLocalGroup();
     void PreviewToggle_Click(object sender, RoutedEventArgs e) => SetPreviewVisible(!showPreview);
     internal void SetPreviewVisible(bool visible) { showPreview = visible; Preview(); }
     void TargetsToggle_Click(object sender, RoutedEventArgs e) =>
@@ -143,7 +133,7 @@ public partial class MainWindow : Window
     void Pin_Click(object sender, RoutedEventArgs e)
     {
         Topmost=!Topmost;
-        PinButton.ToolTip=Topmost ? "取消置顶" : "窗口置顶";
+        UpdateWindowToggles();
     }
     void Guard(Action action) { try { action(); } catch (Exception ex) { Status(ex.Message); MessageBox.Show(this, ex.Message, "操作未完成", MessageBoxButton.OK, MessageBoxImage.Information); } }
     async Task GuardAsync(Func<Task> action)
@@ -157,17 +147,17 @@ public partial class MainWindow : Window
     void RefreshCategories(string? select = null)
     {
         var id = select ?? CurrentCategory;
-        var list = new List<Category> { new() { Id = "all", Name = "全部资料" }, new() { Id = "favorites", Name = "★ 我的收藏" }, new() { Id = "recent", Name = "最近使用" }, new() { Id = "trash", Name = "回收站" } };
+        var list = new List<Category> { new() { Id = "all", Name = "全部资料" }, new() { Id = "recent", Name = "最近使用" }, new() { Id = "trash", Name = "回收站" } };
         var paths = store.CategoryPaths();
-        list.AddRange(store.Data.Categories.Select(c => new Category { Id = c.Id, Name = paths[c.Id] }));
+        list.AddRange(CurrentScopeCategories().Select(c => new Category { Id = c.Id, Name = paths[c.Id] }));
         CategoryFilter.ItemsSource = list; CategoryFilter.SelectedValue = list.Any(x => x.Id == id) ? id : "all";
-        PopulateCategoryRail();
+        ConfigureScopeControl(); PopulateCategoryRail();
     }
     void PopulateCategoryRail()
     {
         CategoryRail.Children.Clear();
         var tabs = new[] { (Id: "all", Name: "全部") }.Concat(
-            store.Data.Categories.Where(c => c.ParentId == null).Take(10).Select(c => (c.Id, c.Name)));
+            CurrentScopeCategories().Where(c => c.ParentId == null).Select(c => (c.Id, c.Name)));
         foreach (var (id, name) in tabs)
         {
             var tab = new ToggleButton
@@ -183,46 +173,45 @@ public partial class MainWindow : Window
                 CategoryFilter.SelectedValue = id;
                 SyncCategoryRail(); // Clicking the selected toggle must not deselect it.
             };
-            CategoryRail.Children.Add(tab);
+            WireCategoryTab(tab,id); CategoryRail.Children.Add(tab);
         }
         var add = new Button { Style=(Style)FindResource("FlatButton"), Content="+", ToolTip="新增话术",
             Margin=new Thickness(0,0,3,3) };
         add.SetResourceReference(Control.BackgroundProperty, "CategoryFill");
         add.SetResourceReference(Control.ForegroundProperty, "CategoryInk");
         AutomationProperties.SetName(add,"新增话术");
-        add.Click += New_Click;
+        add.Click += (_,_) => NewCategoryUnder(null);
         CategoryRail.Children.Add(add);
         SyncCategoryRail();
     }
     void SyncCategoryRail()
     {
         if (CategoryRail == null || CategoryFilter == null) return;
-        var favorite = CurrentCategory == "favorites";
-        LocalScope.Background = favorite ? Brushes.Transparent : ThemeResources.BrushFor(this, "SelectedTabPaper");
-        LocalScope.Foreground = favorite ? ThemeResources.BrushFor(this, "BarInk") : ThemeResources.BrushFor(this, "SelectedScopeInk");
-        FavoriteScope.Background = favorite ? ThemeResources.BrushFor(this, "SelectedTabPaper") : Brushes.Transparent;
-        FavoriteScope.Foreground = favorite ? ThemeResources.BrushFor(this, "SelectedScopeInk") : ThemeResources.BrushFor(this, "BarInk");
+        LocalScope.Background = groupScope == null ? ThemeResources.BrushFor(this,"SelectedTabPaper") : Brushes.Transparent;
+        LocalScope.Foreground = ThemeResources.BrushFor(this, groupScope == null ? "SelectedScopeInk" : "BarInk");
+        ScopePicker.Background = groupScope == null ? Brushes.Transparent : ThemeResources.BrushFor(this,"SelectedTabPaper");
+        ScopePicker.Foreground = ThemeResources.BrushFor(this, groupScope == null ? "BarInk" : "SelectedScopeInk");
         foreach (var tab in CategoryRail.Children.OfType<ToggleButton>())
             tab.IsChecked = Equals(tab.Tag, CurrentCategory);
     }
     void Refresh(string? selected = null, bool preservePreview = false)
     {
         if (!ready) return;
-        var previous = Selected;
+        StopHover(); var previous = Selected;
         var id = selected ?? previous?.Id;
         var type = (TypeFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
-        var entries = store.Query(CurrentCategory, type, SearchBox.Text).ToList();
+        var entries = FilterScope(store.Query(CurrentCategory, type, SearchBox.Text)).ToList();
         var paths = store.CategoryPaths();
         foreach (var entry in entries) entry.CategoryDisplay = paths.GetValueOrDefault(entry.CategoryId, "未分类");
         restoringEntrySelection = true;
         try
         {
-            EntryList.ItemsSource = entries;
+            EntryList.ItemsSource = ComposeVisibleEntries(entries);
             EntryList.SelectedItem = entries.FirstOrDefault(x => x.Id == id);
         }
         finally { restoringEntrySelection = false; }
         if (EntryList.SelectedItem != null) EntryList.ScrollIntoView(EntryList.SelectedItem);
-        CountLabel.Text = entries.Count + " 条资料"; EmptyState.Visibility = entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyState.Visibility = EntryList.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (!preservePreview || !ReferenceEquals(previous, Selected)) Preview();
     }
     void Preview()
@@ -527,7 +516,7 @@ public partial class MainWindow : Window
         if (target == null && DesktopLink.GetWindowRect(handle, out var freeBounds))
             preDockPosition = new System.Drawing.Point(freeBounds.Left, freeBounds.Top);
         dingIntent.Clear(); dingConversation = null; dingComposerBounds = System.Windows.Rect.Empty;
-        target = t; composer = null; TargetLabel.Text = "已吸附 · " + t.AppName; TargetLabel.ToolTip = t.Title; DetachButton.IsEnabled = true;
+        target = t; composer = null; UpdateWindowToggles(); TargetLabel.Text = "已吸附 · " + t.AppName; TargetLabel.ToolTip = t.Title; DetachButton.IsEnabled = true;
         DesktopLink.Dock(this, t, store.Data.Settings.Side, collapsed, dockWidth.Width); Preview(); Status("已绑定“" + t.AppName + "”。先点击聊天输入框，再使用填入。");
     }
     void RestoreHiddenByTarget()
@@ -543,7 +532,7 @@ public partial class MainWindow : Window
     {
         weChatQa?.Disarm(); qaGesture.Reset();
         dingIntent.Clear(); dingConversation = null; dingComposerBounds = System.Windows.Rect.Empty;
-        target = null; composer = null; DetachButton.IsEnabled = false;
+        target = null; composer = null; UpdateWindowToggles(); DetachButton.IsEnabled = false;
         TargetLabel.Text = "自由浮动 · 未绑定"; TargetLabel.ToolTip = null;
         RestoreHiddenByTarget();
         if (IsVisible) FitFloatingWindow(preDockPosition);
@@ -566,7 +555,7 @@ public partial class MainWindow : Window
         DesktopLink.FitFloatingWindow(this, savedPosition,
             collapsed ? WindowHeightPreference.CollapsedHeight : windowHeight.Height,
             collapsed ? WindowHeightPreference.CollapsedHeight : WindowHeightPreference.ExpandedMinimum);
-    void Search_Changed(object sender, TextChangedEventArgs e) => Refresh(preservePreview: true);
+    void Search_Changed(object sender, TextChangedEventArgs e) { if (ready && SearchBox.Text.Length>0) CloseHistory(); Refresh(preservePreview: true); }
     void Filter_Changed(object sender, SelectionChangedEventArgs e)
     {
         SyncCategoryRail();
@@ -652,7 +641,8 @@ public partial class MainWindow : Window
     {
         // Double-clicking the scrollbar or empty list space must not use the old selection.
         var item = ItemsControl.ContainerFromElement(EntryList,e.OriginalSource as DependencyObject) as ListBoxItem;
-        if (item?.Content is not Entry entry || entry.Id != Selected?.Id) return;
+        if (dragInProgress || item?.Content is not Entry entry || entry.Id != Selected?.Id) return;
+        RememberCurrentSearch();
         if (weChatQa != null && WeChatDraftQa.Supported(target) &&
             (WeChatQaSamples.DoubleClickDraft(store.Data.Settings.DoubleClickAction,entry) != null || TrialAttachment(entry) != null)) return;
         if (store.Data.Settings.DoubleClickAction == "copy") await CopySelected();
@@ -691,12 +681,12 @@ public partial class MainWindow : Window
     void ClearSearch_Click(object sender, RoutedEventArgs e) => SearchBox.Clear();
     void New_Click(object sender, RoutedEventArgs e) => Edit(null);
     void Edit_Click(object sender, RoutedEventArgs e) { if (Selected != null) Edit(Selected); }
-    void Edit(Entry? entry, bool insert = false)
+    void Edit(Entry? entry, bool insert = false, string? categoryOverride = null)
     {
         modal = true;
         try
         {
-            var cat = store.Data.Categories.Any(c => c.Id == CurrentCategory) ? CurrentCategory : store.Data.Categories.First().Id;
+            var cat = categoryOverride ?? EnsureCategoryForNewEntry();
             var editor = new EntryEditor(store, insert ? null : entry, insert && entry != null ? entry.CategoryId : cat, insert ? entry?.Id : null) { Owner = this };
             editor.ShowDialog();
             if (editor.SavedId != null) ShowSavedEntry(editor.SavedId);
@@ -707,19 +697,10 @@ public partial class MainWindow : Window
     {
         var saved = store.Data.Entries.First(entry => entry.Id == id);
         SearchBox.Clear();
-        if (!saved.Parts.Any(p => p.Kind == "text"))
-        {
-            int current = TypeFilter.SelectedIndex;
-            bool currentCanShow = (current == 1 && saved.Parts.Any(p => p.Kind == "image")) ||
-                (current == 2 && saved.Parts.Any(p => p.Kind == "file"));
-            if (!currentCanShow) TypeFilter.SelectedIndex = saved.Parts.Any(p => p.Kind == "image") ? 1 : 2;
-        }
-        else if ((TypeFilter.SelectedIndex == 1 && !saved.Parts.Any(p => p.Kind == "image")) ||
-                 (TypeFilter.SelectedIndex == 2 && !saved.Parts.Any(p => p.Kind == "file")))
-            TypeFilter.SelectedIndex = 0;
-        RefreshCategories(saved.CategoryId);
+        TypeFilter.SelectedIndex = 0;
+        GroupForCategory(saved.CategoryId); RefreshCategories(saved.CategoryId);
         Refresh(id);
-        Status("已保存到本机。");
+        Status("");
     }
     async void Copy_Click(object sender, RoutedEventArgs e) => await CopySelected();
     Task CopySelected() => GuardAsync(async () => {
@@ -766,48 +747,32 @@ public partial class MainWindow : Window
     async void Quick_Click(object sender, RoutedEventArgs e) => await GuardAsync(async () => { await ClipboardAccess.Write(() => Clipboard.SetText(((Button)sender).Content.ToString()!)); Status("已复制“" + ((Button)sender).Content + "”。"); });
     internal void BuildEntryMenu()
     {
-        var menu = EntryList.ContextMenu;
-        menu.Items.Clear();
-        void Add(string label, Action action) { var item = new MenuItem { Header = label }; item.Click += (_, _) => Guard(action); menu.Items.Add(item); }
-        if (Selected is not Entry entry) { Add("新增话术", () => Edit(null)); return; }
-        if (entry.DeletedAt != null) { Add("恢复这条资料", () => { store.RestoreEntry(entry.Id); Refresh(); }); return; }
-        var fill = new MenuItem
+        var menu = EntryList.ContextMenu; menu.Items.Clear();
+        if (EntryList.SelectedItem is SpeechGroupHeader group) { BuildSecondaryMenu(menu,group.Category); return; }
+        if (Selected is not Entry entry)
         {
-            Header = DraftCompatibility.For(target?.AppName, composer != null) == DraftRoute.CopyOnly
-                ? "复制后到微信粘贴" : "填入聊天输入框",
-            ToolTip = PasteButton.ToolTip
-        };
-        fill.Click += async (_,_) => await FillFromList();
-        menu.Items.Add(fill);
-        if (entry.Parts.Count == 1 && entry.Parts[0].Kind is "file" or "image")
-        {
-            var part = entry.Parts[0];
-            var copyPart = new MenuItem { Header = part.Kind == "image" ? "复制图片" : "复制文件" };
-            copyPart.Click += async (_,_) => await GuardAsync(async () =>
-            {
-                await CopyPart(part);
-                Status(RecordCompletedUse(store, entry.Id, "附件已复制，可以手动粘贴。"));
-            });
-            menu.Items.Add(copyPart);
+            AddMenu(menu,"新增话术",()=>Edit(null));
+            AddMenu(menu,"新增二级分类",()=>{ var root=ChooseParentForNewCategory(); if(root!=null)NewCategoryUnder(root); },CurrentScopeCategories().Any(c=>c.ParentId==null));
+            return;
         }
-        else if (entry.Parts.Any(p => p.Kind != "text"))
-            Add("查看组合内容并逐段复制", () => SetPreviewVisible(true));
-        else Add("复制文字到剪贴板", () => Copy_Click(this, new RoutedEventArgs()));
-        Add("查看内容", () => SetPreviewVisible(true));
-        Add("新增话术", () => Edit(null));
-        Add("编辑", () => Edit(entry)); Add(entry.Favorite ? "取消收藏" : "收藏", () => Favorite_Click(this, new RoutedEventArgs()));
-        menu.Items.Add(new Separator());
-        var insert = new MenuItem { Header = "在这条后插入", IsEnabled = SearchBox.Text.Length == 0 && entry.CategoryId == CurrentCategory && store.Data.Categories.Any(c => c.Id == CurrentCategory) };
-        insert.ToolTip = "请先选择这条资料所属分类，并清空搜索"; insert.Click += (_, _) => Edit(entry,true); menu.Items.Add(insert);
-        Add("复制一条", () => { var copy = LibraryStore.Clone(entry); copy.Id = Guid.NewGuid().ToString("N"); copy.Title += "（副本）"; copy.Order = store.Data.Entries.Count; store.Change(d => d.Entries.Add(copy)); Refresh(copy.Id); });
-        var move = new MenuItem { Header = "移动到分类" }; var copyTo = new MenuItem { Header = "复制到分类" };
-        foreach (var cat in store.Data.Categories)
-        {
-            var m = new MenuItem { Header = store.CategoryName(cat.Id) }; m.Click += (_, _) => Guard(() => { store.Change(d => d.Entries.First(x => x.Id == entry.Id).CategoryId = cat.Id); Refresh(); }); move.Items.Add(m);
-            var c = new MenuItem { Header = store.CategoryName(cat.Id) }; c.Click += (_, _) => Guard(() => { var copy = LibraryStore.Clone(entry); copy.Id = Guid.NewGuid().ToString("N"); copy.CategoryId = cat.Id; copy.Order = store.Data.Entries.Count; store.Change(d => d.Entries.Add(copy)); Refresh(); }); copyTo.Items.Add(c);
-        }
-        menu.Items.Add(move); menu.Items.Add(copyTo); Add("上移", () => Reorder(-1)); Add("下移", () => Reorder(1));
-        menu.Items.Add(new Separator()); Add("移入回收站", () => { lastDeleted = entry.Id; store.MoveEntryToTrash(entry.Id); Refresh(); Status("已移入回收站。管理菜单可撤销最近一次删除。"); });
+        if (entry.DeletedAt != null) { AddMenu(menu,"恢复这条资料",()=>{ store.RestoreEntry(entry.Id); Refresh(); }); return; }
+        var fill = new MenuItem { Header = "发送到输入区（双击）" };
+        fill.Click += async (_,_) => { RememberCurrentSearch(); await FillFromList(); }; menu.Items.Add(fill);
+        var send = new MenuItem { Header = "直接发送", IsEnabled = SendButton.IsEnabled, ToolTip = "仅已验证的目标且手动启用后可用" };
+        send.Click += async (_,_) => await UseSelected(true); menu.Items.Add(send);
+        AddMenu(menu,"复制内容到剪贴板",()=>CopyMenuEntry(entry));
+        AddMenu(menu,"新增话术",()=>Edit(null,categoryOverride:entry.CategoryId));
+        AddMenu(menu,"插入一条话术",()=>Edit(entry,true), SearchBox.Text.Length==0);
+        AddMenu(menu,"编辑",()=>Edit(entry));
+        var colors=new MenuItem { Header="标题背景色" };
+        foreach(var (id,name,_) in ReplyTitleColors.Options)
+            AddMenu(colors,name,()=>{ store.Change(d=>d.Entries.First(x=>x.Id==entry.Id).TitleColor=id==""?null:id); Refresh(entry.Id); });
+        menu.Items.Add(colors);
+        AddMenu(menu,"自定义快捷键",()=>EditEntryShortcut(entry));
+        var order=new MenuItem { Header="排序" }; AddMenu(order,"上移",()=>Reorder(-1)); AddMenu(order,"下移",()=>Reorder(1)); menu.Items.Add(order);
+        AddEntryDestinations(menu,entry,false); AddEntryDestinations(menu,entry,true);
+        AddMenu(menu,"删除",()=>{ lastDeleted=entry.Id; store.MoveEntryToTrash(entry.Id); Refresh(); Status("已移入回收站。"); });
+        AddMenu(menu,"如何批量操作？",()=>MessageBox.Show(this,"可在分类标签菜单复制或移动整个分组；单条话术支持拖动排序。","操作帮助"));
     }
     void Reorder(int delta)
     {
@@ -863,9 +828,10 @@ public partial class MainWindow : Window
         var dialog = new SaveFileDialog { Filter = "CSV 文字表格 (*.csv)|*.csv", FileName = "个人话术.csv" }; if (dialog.ShowDialog(this) != true) return;
         File.WriteAllText(dialog.FileName, CsvTransfer.Export(store), new System.Text.UTF8Encoding(true)); Status("文字表格已导出；图片和文件请使用完整备份。");
     }
-    void Settings_Click(object sender, RoutedEventArgs e)
+    void Settings_Click(object sender, RoutedEventArgs e) => OpenSettings();
+    void OpenSettings(string initialPage="常用设置")
     {
-        modal = true; try { if (new SettingsDialog(store) { Owner = this }.ShowDialog() == true) { ThemeResources.ApplyMain(this, store.Data.Settings.Theme); SyncCategoryRail(); SyncContentTabs(); FontSize = store.Data.Settings.FontSize; AutoAttach.IsChecked = store.Data.Settings.AutoAttach; UpdateDensity(); Preview(); Status("设置已保存。"); RegisterKeys(); } } finally { modal = false; }
+        modal = true; try { if (new SettingsDialog(store,()=>Guard(ImportTextTable),()=>Guard(ExportCsv),()=>Guard(Backup),()=>Guard(Restore),initialPage) { Owner = this }.ShowDialog() == true) { ThemeResources.ApplyMain(this, store.Data.Settings.Theme); SyncCategoryRail(); SyncContentTabs(); FontSize = store.Data.Settings.FontSize; AutoAttach.IsChecked = store.Data.Settings.AutoAttach; UpdateDensity(); UpdateSearchVisibility(); Preview(); Status("设置已保存。"); RegisterKeys(); } } finally { modal = false; }
     }
     void RegisterKeys()
     {
@@ -874,7 +840,7 @@ public partial class MainWindow : Window
         var keys = new[] { store.Data.Settings.ToggleHotkey, store.Data.Settings.SearchHotkey };
         var conflicts = new List<string>();
         for (var i = 0; i < keys.Length; i++) if (!DesktopLink.ParseHotkey(keys[i], out var m, out var k) || !DesktopLink.RegisterHotKey(handle, i+1, m,k)) conflicts.Add(keys[i]);
-        if (conflicts.Count > 0) Status("快捷键 " + string.Join("、",conflicts) + " 已被占用或格式错误，请在设置中修改。");
+        ShortcutConflicts = conflicts.ToArray();
     }
     (double Width, double Height) CurrentWindowSize(IntPtr hwnd)
     {
@@ -943,7 +909,7 @@ public partial class MainWindow : Window
         {
             handled = true;
             if (wParam.ToInt32() == 1 && IsVisible && IsActive) Hide();
-            else { hiddenByTarget = false; Show(); WindowState = WindowState.Normal; Activate(); if (wParam.ToInt32() == 2) { if (collapsed) Collapse_Click(this, new RoutedEventArgs()); SearchBox.Focus(); SearchBox.SelectAll(); } }
+            else { hiddenByTarget = false; Show(); WindowState = WindowState.Normal; Activate(); if (wParam.ToInt32() == 2) { if (collapsed) Collapse_Click(this, new RoutedEventArgs()); FocusSearch(); SearchBox.SelectAll(); } }
         }
         return IntPtr.Zero;
     }

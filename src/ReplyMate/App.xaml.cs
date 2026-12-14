@@ -15,6 +15,8 @@ public partial class App : Application
         if (e.Args.Contains("--diagnose-wecom")) { Environment.Exit(WeComFocusDiagnostic.Run(e.Args)); return; }
         var dataArg = Array.IndexOf(e.Args, "--data-dir");
         var root = dataArg >= 0 && e.Args.Length > dataArg + 1 ? Path.GetFullPath(e.Args[dataArg + 1]) : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ReplyMate");
+        if (File.Exists(Path.Combine(AppContext.BaseDirectory, ".quick-helper-portable-preview")))
+            root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "PreviewData"));
         bool isolatedQa = e.Args.Contains("--wechat-draft-qa");
         if (isolatedQa && (dataArg < 0 || e.Args.Length <= dataArg + 1 ||
             !Path.GetFileName(root).StartsWith("qa-wechat-draft-", StringComparison.OrdinalIgnoreCase) ||

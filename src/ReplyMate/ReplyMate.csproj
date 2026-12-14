@@ -9,7 +9,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>ReplyMate</AssemblyName>
     <ApplicationIcon>Assets/quick-helper.ico</ApplicationIcon>
-    <Version>0.2.6-preview.1</Version>
+    <Version>0.2.6-preview.2</Version>
     <Product>快捷小助手</Product>
     <Description>Windows 本地话术与资料助手</Description>
     <NoWarn>$(NoWarn);WFAC010</NoWarn>

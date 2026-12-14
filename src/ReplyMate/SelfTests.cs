@@ -349,6 +349,20 @@ public static class SelfTests
             var preview = previewArg >= 0 && args.Length > previewArg + 1 ? args[previewArg + 1] : Path.Combine(root,"editor-preview.png");
             LayoutChecks.CheckDialog(new EntryEditor(s,null,s.Data.Categories[0].Id),602,620,preview,"表情","日期","图片","文字","文件","添加分段","保存并继续新增","确定","取消");
         });
+        Test("分组、分类与话术顺序持久化", () => QuickHelperPersistenceTests.Run(root));
+        Test("修改话术复刻版的大窗和最小窗口保留图文与操作按钮", () => {
+            var s=new LibraryStore(Path.Combine(root,"reference-editor-layout"));
+            var imageIndex=Array.IndexOf(args,"--edit-preview-image");
+            var entry = new Entry { Title="年会主题活动体验", CategoryId=s.Data.Categories[0].Id,Parts=new() {
+                new ContentPart { Text="年会活动体验\n1、打开我的活动，选择创建活动。" },
+                new ContentPart { Text="2、选择年会主题活动模板，进入体验。" }
+            }};
+            if(imageIndex>=0 && args.Length>imageIndex+1) entry.Parts.Insert(1,s.ImportAsset(args[imageIndex+1],"image"));
+            var outputIndex=Array.IndexOf(args,"--edit-preview");
+            var output=outputIndex>=0 && args.Length>outputIndex+1?args[outputIndex+1]:Path.Combine(root,"edit-reference.png");
+            LayoutChecks.CheckDialog(new EntryEditor(s,entry,entry.CategoryId),600,620,output,"表情","日期","图片","颜文字","文件","添加分段","取消","确定");
+            LayoutChecks.CheckDialog(new EntryEditor(s,entry,entry.CategoryId),560,450,Path.Combine(root,"edit-reference-min.png"),"图片","添加分段","取消","确定");
+        });
         Test("新增话术可在光标插入表情与日期，并按段保存", () => LayoutChecks.CheckInlineComposer(new LibraryStore(Path.Combine(root,"composer-insert"))));
         Test("双击偏好可保存重开，旧设置兼容，未知值退回预览", () => {
             var s=new LibraryStore(Path.Combine(root,"doubleclick-settings"));

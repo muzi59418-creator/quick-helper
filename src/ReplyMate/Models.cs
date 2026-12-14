@@ -11,6 +11,8 @@ public sealed class Category
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "新分类";
     public string? ParentId { get; set; }
+    public string? GroupId { get; set; }
+    public string? BackgroundColor { get; set; }
     public override string ToString() => Name;
 }
 public sealed class ContentPart
@@ -26,7 +28,7 @@ public static class ReplyTitleColors
     public static IReadOnlyList<(string Id, string Name, string Hex)> Options { get; } =
         Array.AsReadOnly(new[] {
             ("", "默认色", "#BD5506"), ("orange", "橙色", "#A84C10"),
-            ("blue", "蓝色", "#1265AE"), ("purple", "紫色", "#743CAB"),
+            ("blue", "蓝色", "#1265AE"), ("pink", "亮粉", "#B928AE"), ("purple", "紫色", "#743CAB"),
             ("green", "绿色", "#2B721B"), ("rose", "玫红", "#AE3866"),
             ("teal", "青色", "#087A79"), ("brown", "棕色", "#88582D"), ("slate", "深灰", "#465563")
         });
@@ -41,6 +43,7 @@ public sealed class Entry
     public string CategoryId { get; set; } = "";
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? TitleColor { get; set; }
     [JsonIgnore] public string TitleForeground => ReplyTitleColors.Hex(TitleColor);
+    public string? Shortcut { get; set; }
     public string Tags { get; set; } = "";
     public bool Favorite { get; set; }
     public int Order { get; set; }
@@ -89,6 +92,10 @@ public sealed class Preferences
     internal const string GreenTheme = "green";
     internal const string ClayGlassTheme = "clay-glass";
     internal static string NormalizeTheme(string? theme) => theme == ClayGlassTheme ? ClayGlassTheme : GreenTheme;
+    public bool ShowSearchBox { get; set; } = true;
+    public List<string> SearchHistory { get; set; } = new();
+    public double CategoryRailHeight { get; set; } = 200;
+    public string? DefaultCategoryId { get; set; }
     public string Theme { get; set; } = GreenTheme;
     public double Width { get; set; } = 390;
     public double Height { get; set; } = 760;
@@ -106,9 +113,15 @@ public sealed class Preferences
     public string ToggleHotkey { get; set; } = "Ctrl+Alt+K";
     public string SearchHotkey { get; set; } = "Ctrl+Alt+F";
 }
+public sealed class SpeechGroup
+{
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
+    public string Name { get; set; } = "";
+}
 public sealed class Library
 {
     public int Version { get; set; } = 1;
+    public List<SpeechGroup> Groups { get; set; } = new() { new SpeechGroup { Id = "default", Name = "默认" } };
     public List<Category> Categories { get; set; } = new();
     public List<Entry> Entries { get; set; } = new();
     public Preferences Settings { get; set; } = new();
