@@ -19,6 +19,7 @@ internal sealed class WeChatDraftQa : IDisposable
     DesktopLink.Rect rect;
     Point origin;
     bool enterprise;
+    int composerOffset;
     byte[]? proof;
     long verifiedAt = -1;
     bool down;
@@ -26,10 +27,15 @@ internal sealed class WeChatDraftQa : IDisposable
     long lastEditorAt = -1;
     long pendingEditorClickAt = -1;
     readonly bool hasHotkeys;
-    internal WeChatDraftQa(IntPtr sidebar, bool enableHotkeys = true)
+    readonly bool previewTextOnly;
+    internal bool IsArmed => TargetMatches();
+    internal string ConfirmationFailure { get; private set; } = "输入框尚未核对";
+    bool FailConfirmation(string reason) { ConfirmationFailure = reason; return false; }
+    internal WeChatDraftQa(IntPtr sidebar, bool enableHotkeys = true, bool previewTextOnly = false)
     {
         this.sidebar = sidebar;
         hasHotkeys = enableHotkeys;
+        this.previewTextOnly = previewTextOnly;
         if (enableHotkeys && !DesktopLink.RegisterHotKey(sidebar, ArmKeyId, 0x4007, 0x7A))
             throw new InvalidOperationException("测试快捷键已占用，未开启微信测试入口。");
         if (enableHotkeys && !DesktopLink.RegisterHotKey(sidebar, CheckKeyId, 0x4007, 0x79))
@@ -45,9 +51,13 @@ internal sealed class WeChatDraftQa : IDisposable
     {
         Disarm();
         if (supplied == null || !Supported(supplied) || DesktopLink.GetForegroundWindow() != supplied.Handle ||
-            !DesktopLink.Alive(supplied) || !DesktopLink.GetWindowRect(supplied.Handle, out rect) ||
-            DesktopLink.GetDpiForWindow(supplied.Handle) != 96) return false;
+            !DesktopLink.Alive(supplied) || !DesktopLink.GetWindowRect(supplied.Handle, out rect))
+            return FailConfirmation("微信未在前台或窗口已变化");
+        if (DesktopLink.GetDpiForWindow(supplied.Handle) != 96)
+            return FailConfirmation("此测试入口尚未支持当前显示缩放");
         enterprise = string.Equals(supplied.ProcessName, "WXWork", StringComparison.OrdinalIgnoreCase);
+        if (previewTextOnly && (enterprise || !requireVisibleCaret ||
+            !WeChatAttachmentTrial.ClientVersionMatches(supplied.ProcessId, false))) return FailConfirmation("当前微信版本不在文字草稿试用范围内");
         if (enterprise)
         {
             origin = default;
@@ -57,16 +67,30 @@ internal sealed class WeChatDraftQa : IDisposable
         }
         else
         {
-            if (Math.Abs(rect.Width - 806) >= 18 || Math.Abs(rect.Height - 836) >= 18) return false;
+            var matchedOffset = PersonalComposerOffset(rect.Width,rect.Height,previewTextOnly);
+            if (matchedOffset == null) return FailConfirmation($"当前微信窗口布局尚未验收（{rect.Width}×{rect.Height}）");
+            composerOffset = matchedOffset.Value;
             origin = new Point { X = rect.Left, Y = rect.Top };
-            if (SearchActive() || (requireVisibleCaret && !Caret())) return false;
+            if (SearchActive()) return FailConfirmation("搜索框仍处于活动状态");
+            if (requireVisibleCaret && !Caret()) return FailConfirmation("未看到消息输入框光标");
         }
         proof = CaptureTitle();
-        if (proof == null) return false;
+        if (proof == null) return FailConfirmation("无法核对当前会话标题");
+        ConfirmationFailure = "";
         verifiedAt = Environment.TickCount64;
         target = supplied;
+        // The preview button confirms a currently visible caret in this exact
+        // conversation. Losing foreground or changing its title still cancels.
+        if (previewTextOnly) { allowed = true; lastEditorAt = verifiedAt; }
         return true;
     }
+
+    internal static int? PersonalComposerOffset(int width, int height, bool preview) =>
+        Math.Abs(width - 806) < 18 && Math.Abs(height - 836) < 18 ? 0 :
+        // GetWindowRect includes the invisible resize frame, unlike the
+        // visible 778×912 compositor image; allow only that narrow range.
+        preview && width is >= 767 and <= 805 && height is >= 897 and <= 938
+            ? 84 + Math.Clamp(height - 912, -5, 3) : null;
 
     internal static bool Supported(TargetWindow? w) => w != null &&
         (w.AppName == "微信" && string.Equals(w.ProcessName,"Weixin",StringComparison.OrdinalIgnoreCase) ||
@@ -125,7 +149,7 @@ internal sealed class WeChatDraftQa : IDisposable
                     }
                     else
                     {
-                        allowed = p.X >= rect.Left+310 && p.X < rect.Left+778 && p.Y >= rect.Top+590 && p.Y < rect.Top+755 && SameTitle();
+                        allowed = p.X >= rect.Left+310 && p.X < Math.Min(rect.Left+778, rect.Right-16) && p.Y >= rect.Top+590+composerOffset && p.Y < Math.Min(rect.Top+755+composerOffset,rect.Bottom-60) && SameTitle();
                     }
                 }
             }
@@ -162,13 +186,17 @@ internal sealed class WeChatDraftQa : IDisposable
     internal string? ClipboardBlock { get; private set; }
 
     internal System.Threading.Tasks.Task<bool> TryFill(string text, bool fromListGesture = false) =>
-        WeChatQaSamples.CanType(text)
+        previewTextOnly
+            ? fromListGesture && WeChatQaSamples.CanUsePreviewText(text)
+                ? TryFillCore((safe,caret) => WeChatQaClipboard.PastePreviewText(text,safe,caret), true)
+                : System.Threading.Tasks.Task.FromResult(false)
+            : WeChatQaSamples.CanType(text)
             ? TryFillCore((safe,caret) => WeChatQaClipboard.Paste(text,safe,caret),fromListGesture)
             : System.Threading.Tasks.Task.FromResult(false);
 
     internal System.Threading.Tasks.Task<bool> TryFillAttachment(System.Windows.DataObject data, bool fromListGesture)
     {
-        if (target == null || !WeChatAttachmentTrial.ClientVersionMatches(target.ProcessId, enterprise))
+        if (previewTextOnly || target == null || !WeChatAttachmentTrial.ClientVersionMatches(target.ProcessId, enterprise))
             return System.Threading.Tasks.Task.FromResult(false);
         return TryFillCore((safe,caret) => WeChatQaClipboard.PasteAttachment(data,safe,caret),fromListGesture);
     }
@@ -180,7 +208,7 @@ internal sealed class WeChatDraftQa : IDisposable
         if (!allowed) return false;
         if (!Current())
         {
-            // This route is confined to the isolated synthetic QA library and the actual row double-click.
+            // Only a direct gesture on a particular row can return to the confirmed window.
             // Never reactivate another chat while a different app has the foreground.
             if (!fromListGesture || !QaListGestureAllowed() || DesktopLink.GetForegroundWindow() != sidebar ||
                 !DesktopLink.SetForegroundWindow(target!.Handle) || !Current()) return false;
@@ -240,7 +268,7 @@ internal sealed class WeChatDraftQa : IDisposable
             if(count>=132)return true; }
         return false;
     },true);
-    bool Caret() => enterprise ? (target != null && IsWeComEditor(target.Handle,target.ProcessId)) : Capture(305,590,44,44,b => {
+    bool Caret() => enterprise ? (target != null && IsWeComEditor(target.Handle,target.ProcessId)) : Capture(305,590+composerOffset,44,44,b => {
         for(int x=0;x<b.Width;x++) { int run=0; for(int y=0;y<b.Height;y++)
             { var c=b.GetPixel(x,y); if(c.G-c.R>38 && c.G-c.B>23) { if(++run>=12)return true; } else run=0; }}
         return false;

@@ -310,7 +310,7 @@ public static class SelfTests
             File.WriteAllText(source, "保留这份附件");
             var assets = new EditorAssets(s);
             var first = assets.Import(source, "file");
-            var draft = new Entry { CategoryId = "无效分类", Parts = new() { first } };
+            var draft = new Entry { Title = "重试附件", CategoryId = "无效分类", Parts = new() { first } };
             var before = File.ReadAllBytes(s.DataFile);
             Throws(() => s.SaveEntry(draft, Array.Empty<Category>(), null));
             Assert(File.ReadAllBytes(s.DataFile).SequenceEqual(before) && File.Exists(s.AssetPath(first)));
@@ -344,11 +344,14 @@ public static class SelfTests
         });
         Test("新增话术的小窗和日常尺寸都能显示工具栏与保存按钮", () => {
             var s=new LibraryStore(Path.Combine(root,"editor-layout"));
-            LayoutChecks.CheckDialog(new EntryEditor(s,null,s.Data.Categories[0].Id),480,510,Path.Combine(root,"editor-min.png"),"＋ 新建分类","粘贴图片","确定","取消");
+            LayoutChecks.CheckDialog(new EntryEditor(s,null,s.Data.Categories[0].Id),480,510,Path.Combine(root,"editor-min.png"),"＋ 新建分类","自定义颜色","图片","确定","取消");
             int previewArg = Array.IndexOf(args,"--editor-preview");
             var preview = previewArg >= 0 && args.Length > previewArg + 1 ? args[previewArg + 1] : Path.Combine(root,"editor-preview.png");
-            LayoutChecks.CheckDialog(new EntryEditor(s,null,s.Data.Categories[0].Id),602,620,preview,"表情","日期","图片","文字","文件","添加分段","保存并继续新增","确定","取消");
+            LayoutChecks.CheckDialog(new EntryEditor(s,null,s.Data.Categories[0].Id),602,620,preview,"表情","日期","图片","自定义颜色","文件","添加分段","保存并继续新增","确定","取消");
         });
+        Test("新增及修改统一彩虹色板与自定义色，保留历史颜色和标签", () => EditorRevisionChecks.ColorsAndLayout(root));
+        Test("编辑框粘贴图片、拖入附件按光标分段，文本粘贴不拦截", () => EditorRevisionChecks.PasteDropAndRemove(root));
+        Test("经典绿与玻璃黏土主题同步到设置、编辑与分类窗口", () => EditorRevisionChecks.DialogThemes(root));
         Test("分组、分类与话术顺序持久化", () => QuickHelperPersistenceTests.Run(root));
         Test("修改话术复刻版的大窗和最小窗口保留图文与操作按钮", () => {
             var s=new LibraryStore(Path.Combine(root,"reference-editor-layout"));
@@ -372,7 +375,7 @@ public static class SelfTests
         });
         var store = new LibraryStore(Path.Combine(root,"original"));
         Test("首次启动建立资料库，重开不重复初始化", () => { Assert(store.Data.Entries.Count == 6); Assert(new LibraryStore(store.Root).Data.Entries.Count == 6); });
-        Test("编辑器空标题取第一段非空文字，保留完整表情；纯附件取原文件名", () => {
+        Test("编辑器图文及纯附件均校验必填标题，不再自动生成标题", () => {
             var library = new LibraryStore(Path.Combine(root, "editor-titles"));
             var path = Path.Combine(root, "年会活动主持流程和完整执行安排资料（最终供客户确认版本）.txt");
             File.WriteAllText(path, "测试附件");
@@ -382,19 +385,25 @@ public static class SelfTests
             var draft = new Entry { CategoryId = library.Data.Categories[0].Id, Parts = new() {
                 attachment, new ContentPart { Text = "  \r\n " }, new ContentPart { Text = prefix + emoji + "\r\n后文" }
             } };
+            var fileDraft = new Entry { Title="  ", CategoryId = draft.CategoryId, Parts = new() { attachment } };
+            var before = File.ReadAllBytes(library.DataFile);
+            Throws(() => library.SaveEntry(draft, Array.Empty<Category>(), null));
+            Throws(() => library.SaveEntry(fileDraft, Array.Empty<Category>(), null));
+            Assert(before.SequenceEqual(File.ReadAllBytes(library.DataFile)));
+            draft.Title = "  " + prefix + emoji + "  "; fileDraft.Title = "附件";
             var mixed = library.SaveEntry(draft, Array.Empty<Category>(), null);
-            var fileOnly = library.SaveEntry(new Entry { CategoryId = draft.CategoryId, Parts = new() { attachment } }, Array.Empty<Category>(), null);
+            var fileOnly = library.SaveEntry(fileDraft, Array.Empty<Category>(), null);
             var reopened = new LibraryStore(library.Root);
             Assert(reopened.Data.Entries.Single(e => e.Id == mixed.Id).Title == prefix + emoji);
-            Assert(reopened.Data.Entries.Single(e => e.Id == fileOnly.Id).Title == Path.GetFileName(path));
-            Assert(draft.Title == "" && draft.Parts.Count == 3 && mixed.Parts.Count == 2);
+            Assert(reopened.Data.Entries.Single(e => e.Id == fileOnly.Id).Title == "附件");
+            Assert(draft.Parts.Count == 3 && mixed.Parts.Count == 2);
         });
         Test("编辑器连续插入保留新增顺序及其他分类的原有顺序", () => {
             var library = new LibraryStore(Path.Combine(root, "editor-insert-order"));
             var original = library.Query("all", "all", "").ToArray();
             var anchor = original[0];
             Entry Insert(string text, string category, string previous) => library.SaveEntry(
-                new Entry { CategoryId = category, Parts = new() { new ContentPart { Text = text } } }, Array.Empty<Category>(), previous);
+                new Entry { Title = text, CategoryId = category, Parts = new() { new ContentPart { Text = text } } }, Array.Empty<Category>(), previous);
             var first = Insert("第一条插入", anchor.CategoryId, anchor.Id);
             var second = Insert("第二条插入", anchor.CategoryId, first.Id);
             var other = Insert("选了不同分类，则追加到末尾", original[^1].CategoryId, second.Id);
@@ -407,11 +416,11 @@ public static class SelfTests
         Test("保存失败保留编辑内容，暂存分类不提前写入", () => {
             var library = new LibraryStore(Path.Combine(root, "editor-save-rollback"));
             var pending = new Category { Name = "暂存分类" };
-            var draft = new Entry { CategoryId = pending.Id, Parts = new() { new ContentPart { Text = "原草稿" } } };
+            var draft = new Entry { Title = "原草稿", CategoryId = pending.Id, Parts = new() { new ContentPart { Text = "原草稿" } } };
             var before = File.ReadAllText(library.DataFile);
             Throws(() => library.SaveEntry(draft, new[] { pending, pending }, null));
             Assert(File.ReadAllText(library.DataFile) == before && library.Data.Categories.All(c => c.Id != pending.Id));
-            Assert(draft.Title == "" && draft.PlainText == "原草稿");
+            Assert(draft.Title == "原草稿" && draft.PlainText == "原草稿");
             var saved = library.SaveEntry(draft, new[] { pending }, null);
             var reopened = new LibraryStore(library.Root);
             Assert(reopened.Data.Categories.Count(c => c.Id == pending.Id) == 1 && reopened.Data.Entries.Single(e => e.Id == saved.Id).Title == "原草稿");
@@ -744,6 +753,9 @@ public static class SelfTests
             Assert(!DeliveryChecks.CanFillPart(item, true, true));
         });
         Test("右键首开保留同一菜单，空白处不沿用旧选择", () => LayoutChecks.CheckMenuTargets(new LibraryStore(Path.Combine(root,"row-menu"))));
+        Test("工具栏增高、悬停箭头、临时反馈及分段操作不挤占列表", () => SidebarChecks.Layout(root));
+        Test("主菜单精简，主题覆盖预览，隐藏分组标签后仍可切换", () => SidebarChecks.GroupsAndMenus(root));
+        Test("托盘图标资源及打开退出菜单（不注册到桌面）", () => SidebarChecks.Tray(root));
         Test("保存附件后正确激活页签，转为文本后可搜索新内容", () => LayoutChecks.CheckSavedEntryNavigation(new LibraryStore(Path.Combine(root,"saved-entry-view")),root));
         Test("未绑定时双击仅展开贴靠设置，不填入也不发送", () => LayoutChecks.CheckFillWithoutTarget(new LibraryStore(Path.Combine(root,"fill-unbound-layout"))));
         Test("默认侧栏及选中预览布局不越界", () => { LayoutChecks.CheckMain(store,366,700,false); LayoutChecks.CheckMain(store,366,700,true,Path.Combine(root,"main-preview.png")); });
@@ -809,7 +821,7 @@ public static class SelfTests
                 {
                     store.Change(d => d.Settings.FontSize = size);
                     LayoutChecks.CheckMain(store, 324, 500, true,
-                        requiredButtons: new[] { "收起", "设置", "选择窗口", "复制文字", "填入", "编辑", "新增话术", "管理" });
+                        requiredButtons: new[] { "收起", "设置", "选择窗口", "复制文字", "填入", "编辑", "新增一级分类", "管理" });
                 }
             }
             finally { store.Change(d => d.Settings.FontSize = originalSize); }
@@ -956,6 +968,32 @@ public static class SelfTests
         Test("剪贴板短暂占用后自动重试成功", () => { int calls = 0; ClipboardAccess.Write(() => { calls++; if (calls<4) throw new System.Runtime.InteropServices.COMException("busy",unchecked((int)0x800401D0)); },_ => System.Threading.Tasks.Task.CompletedTask).GetAwaiter().GetResult(); Assert(calls == 4); });
         Test("剪贴板持续占用有限重试并保留错误", () => { int calls = 0; Throws(() => ClipboardAccess.Write(() => { calls++; throw new System.Runtime.InteropServices.COMException("busy",unchecked((int)0x800401D0)); },_ => System.Threading.Tasks.Task.CompletedTask).GetAwaiter().GetResult()); Assert(calls == 8); });
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(report))!);
+        Test("微信预览仅允许明确的纯文字填入，不接受附件或直接发送", () => {
+            var sample = new Entry { Title = "验收", Parts = new() {
+                new ContentPart { Text = "普通话术🙂第一行" }, new ContentPart { Text = "第二行" }
+            } };
+            Assert(WeChatQaSamples.PreviewDraft("fill",sample) == sample.PlainText);
+            Assert(WeChatQaSamples.PreviewDraft("copy",sample) == null);
+            Assert(WeChatQaSamples.PreviewDraft("send",sample) == null);
+            Assert(WeChatQaSamples.DoubleClickDraft("fill",sample) == null);
+            sample.Parts.Add(new ContentPart { Kind = "image", Name = "sample.png" });
+            Assert(WeChatQaSamples.PreviewDraft("fill",sample) == null);
+            sample.Parts.RemoveAt(2); sample.DeletedAt = DateTime.Now;
+            Assert(WeChatQaSamples.PreviewDraft("fill",sample) == null);
+        });
+        Test("微信预览普通文字保留换行，拒绝空白和非正文控制字符", () => {
+            Assert(WeChatQaSamples.CanUsePreviewText("验收🙂\r\n第二行\t完成"));
+            Assert(!WeChatQaSamples.CanUsePreviewText(" "));
+            Assert(!WeChatQaSamples.CanUsePreviewText(new string('x', 5001)));
+            Assert(!WeChatQaSamples.CanUsePreviewText("提示\u202e反向"));
+            Assert(!WeChatQaSamples.CanUsePreviewText("测试\u0000正文"));
+        });
+        Test("微信仅启用量过的输入框尺寸，陌生布局不填入", () => {
+            Assert(WeChatDraftQa.PersonalComposerOffset(806,836,false) == 0);
+            Assert(WeChatDraftQa.PersonalComposerOffset(778,912,true) == 84);
+            Assert(WeChatDraftQa.PersonalComposerOffset(778,912,false) == null);
+            Assert(WeChatDraftQa.PersonalComposerOffset(1920,1080,true) == null);
+        });
         File.WriteAllText(report,JsonSerializer.Serialize(new { executedAt = DateTimeOffset.Now, root, passed = results.Count - failed, failed, results },LibraryStore.Json));
         return failed == 0 ? 0 : 1;
     }

@@ -39,6 +39,7 @@ public partial class MainWindow : Window
     bool ready, collapsed, hiddenByTarget, busy, modal, showPreview;
     IntPtr handle;
     WeChatDraftQa? weChatQa;
+    readonly bool portableWechatText;
     readonly WeChatQaGesture qaGesture = new();
     (int X, int Y, double Left, double Top)? lastNormalPosition;
     System.Drawing.Point? preDockPosition;
@@ -46,15 +47,15 @@ public partial class MainWindow : Window
     bool restoringEntrySelection;
     Entry? Selected => EntryList.SelectedItem as Entry;
     string CurrentCategory => CategoryFilter.SelectedValue as string ?? "all";
-    public MainWindow(LibraryStore store, bool enableWeChatQa = false, bool visibleDraftTrial = false, bool attachmentTrial = false)
+    public MainWindow(LibraryStore store, bool enableWeChatQa = false, bool visibleDraftTrial = false, bool attachmentTrial = false, bool portableWechatText = false)
     {
-        this.store = store; this.attachmentTrial = visibleDraftTrial && attachmentTrial; InitializeComponent();
+        this.store = store; this.portableWechatText = portableWechatText; this.attachmentTrial = visibleDraftTrial && attachmentTrial; InitializeComponent();
         var s = store.Data.Settings; ThemeResources.ApplyMain(this, s.Theme); Width = s.Width; Height = s.Height; Left = s.Left; Top = s.Top; FontSize = s.FontSize;
         dockWidth = new DockWidthPreference(Width);
         windowHeight = new WindowHeightPreference(Height);
         AutoAttach.IsChecked = s.AutoAttach; RefreshCategories(); ready = true; SetupOptimizationInteractions(); Refresh();
         RootLayout.SizeChanged += (_, _) => UpdateDensity();
-        SourceInitialized += (_, _) => { handle = new WindowInteropHelper(this).Handle; HwndSource.FromHwnd(handle)?.AddHook(WndProc); RegisterKeys(); if (enableWeChatQa || visibleDraftTrial) { weChatQa = new WeChatDraftQa(handle, enableWeChatQa); QaTextButton.Visibility = enableWeChatQa ? Visibility.Visible : Visibility.Collapsed; ConfirmTrialChat.Visibility = visibleDraftTrial ? Visibility.Visible : Visibility.Collapsed; } };
+        SourceInitialized += (_, _) => { handle = new WindowInteropHelper(this).Handle; HwndSource.FromHwnd(handle)?.AddHook(WndProc); RegisterKeys(); if (enableWeChatQa || visibleDraftTrial || portableWechatText) { weChatQa = new WeChatDraftQa(handle, enableWeChatQa, portableWechatText); QaTextButton.Visibility = enableWeChatQa ? Visibility.Visible : Visibility.Collapsed; ConfirmTrialChat.Visibility = (visibleDraftTrial || portableWechatText) ? Visibility.Visible : Visibility.Collapsed; if (portableWechatText) { ConfirmTrialChat.Content = "确认微信草稿"; ConfirmTrialChat.ToolTip = "先打开微信文件传输助手并点击消息输入框，再点这里确认。只填文字，不发送。"; } } };
         timer.Tick += Tick;
         dingIntentTimer.Tick += (_,_) => ObserveDingClick();
         dingIntentTimer.Start();
@@ -64,8 +65,8 @@ public partial class MainWindow : Window
         PreviewKeyDown += (_, e) => { if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control) { FocusSearch(); e.Handled = true; } if (e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control) { Edit(null); e.Handled = true; } if (e.Key == Key.Escape && SearchBox.Text.Length > 0) { SearchBox.Clear(); e.Handled = true; } };
         // WPF resolves the attached ContextMenu before raising ContextMenuOpening.
         // Refresh the existing popup, rather than replacing it and leaving the first opening empty.
-        EntryList.ContextMenu = new ContextMenu();
-        if (enableWeChatQa || visibleDraftTrial)
+        EntryList.ContextMenu = ThemedMenu();
+        if (enableWeChatQa || visibleDraftTrial || portableWechatText)
             EntryList.PreviewMouseLeftButtonDown += QaEntryPreviewMouseDown;
         EntryList.PreviewMouseRightButtonDown += (_, e) => SelectEntryMenuTarget(e.OriginalSource as DependencyObject);
         EntryList.ContextMenuOpening += (_, _) => BuildEntryMenu();
@@ -104,10 +105,10 @@ public partial class MainWindow : Window
             d.Settings.WindowTopPixels = position.Y;
         });
     }
-    void Status(string text) { if (text is "已保存到本机。" or "已保存在本机。") text = ""; StatusLabel.Text = text; StatusLabel.ToolTip = text; }
+    void Status(string text) => ShowActionNotice(text);
     void UpdateDensity()
     {
-        PreviewScroll.MaxHeight = RootLayout.ActualHeight < 560 ? 42 : 115;
+        PreviewScroll.MaxHeight = Math.Clamp(RootLayout.ActualHeight * .32, 90, 320);
         CategoryRail.MaxHeight = CategoryRail.Parent is ScrollViewer rail ? double.PositiveInfinity : 106;
         if (CategoryRail.Parent is ScrollViewer scroller) scroller.MaxHeight = Math.Min(store.Data.Settings.CategoryRailHeight,Math.Max(45,RootLayout.ActualHeight/3));
     }
@@ -123,11 +124,13 @@ public partial class MainWindow : Window
             tab.Foreground = ReferenceEquals(tab,active) ? ThemeResources.BrushFor(this, "SelectedTabInk") : ThemeResources.BrushFor(this, "BarInk");
         }
     }
-    void LocalScope_Click(object sender, RoutedEventArgs e) { groupScope = null; RefreshCategories("all"); Refresh(); }
-    void FavoriteScope_Click(object sender, RoutedEventArgs e) => CategoryFilter.SelectedValue = "favorites";
-    void ScopeMenu_Click(object sender, RoutedEventArgs e) => SelectLocalGroup();
-    void PreviewToggle_Click(object sender, RoutedEventArgs e) => SetPreviewVisible(!showPreview);
-    internal void SetPreviewVisible(bool visible) { showPreview = visible; Preview(); }
+    internal void SetPreviewVisible(bool visible)
+    {
+        StopHover();
+        if (visible) CloseHistory();
+        showPreview = visible && Selected != null;
+        Preview();
+    }
     void TargetsToggle_Click(object sender, RoutedEventArgs e) =>
         TargetBar.Visibility = TargetBar.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
     void Pin_Click(object sender, RoutedEventArgs e)
@@ -146,12 +149,13 @@ public partial class MainWindow : Window
     }
     void RefreshCategories(string? select = null)
     {
+        ConfigureScopeControl();
         var id = select ?? CurrentCategory;
-        var list = new List<Category> { new() { Id = "all", Name = "全部资料" }, new() { Id = "recent", Name = "最近使用" }, new() { Id = "trash", Name = "回收站" } };
+        var list = new List<Category> { new() { Id = "all", Name = "全部资料" }, new() { Id = "trash", Name = "回收站" } };
         var paths = store.CategoryPaths();
         list.AddRange(CurrentScopeCategories().Select(c => new Category { Id = c.Id, Name = paths[c.Id] }));
         CategoryFilter.ItemsSource = list; CategoryFilter.SelectedValue = list.Any(x => x.Id == id) ? id : "all";
-        ConfigureScopeControl(); PopulateCategoryRail();
+        PopulateCategoryRail();
     }
     void PopulateCategoryRail()
     {
@@ -175,11 +179,11 @@ public partial class MainWindow : Window
             };
             WireCategoryTab(tab,id); CategoryRail.Children.Add(tab);
         }
-        var add = new Button { Style=(Style)FindResource("FlatButton"), Content="+", ToolTip="新增话术",
+        var add = new Button { Style=(Style)FindResource("FlatButton"), Content="+", ToolTip="新增一级分类",
             Margin=new Thickness(0,0,3,3) };
         add.SetResourceReference(Control.BackgroundProperty, "CategoryFill");
         add.SetResourceReference(Control.ForegroundProperty, "CategoryInk");
-        AutomationProperties.SetName(add,"新增话术");
+        AutomationProperties.SetName(add,"新增一级分类");
         add.Click += (_,_) => NewCategoryUnder(null);
         CategoryRail.Children.Add(add);
         SyncCategoryRail();
@@ -187,10 +191,6 @@ public partial class MainWindow : Window
     void SyncCategoryRail()
     {
         if (CategoryRail == null || CategoryFilter == null) return;
-        LocalScope.Background = groupScope == null ? ThemeResources.BrushFor(this,"SelectedTabPaper") : Brushes.Transparent;
-        LocalScope.Foreground = ThemeResources.BrushFor(this, groupScope == null ? "SelectedScopeInk" : "BarInk");
-        ScopePicker.Background = groupScope == null ? Brushes.Transparent : ThemeResources.BrushFor(this,"SelectedTabPaper");
-        ScopePicker.Foreground = ThemeResources.BrushFor(this, groupScope == null ? "BarInk" : "SelectedScopeInk");
         foreach (var tab in CategoryRail.Children.OfType<ToggleButton>())
             tab.IsChecked = Equals(tab.Tag, CurrentCategory);
     }
@@ -212,14 +212,17 @@ public partial class MainWindow : Window
         finally { restoringEntrySelection = false; }
         if (EntryList.SelectedItem != null) EntryList.ScrollIntoView(EntryList.SelectedItem);
         EmptyState.Visibility = EntryList.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (previous?.Id != Selected?.Id) showPreview = false;
         if (!preservePreview || !ReferenceEquals(previous, Selected)) Preview();
     }
     void Preview()
     {
         var entry = Selected; PreviewBox.Visibility = entry == null || !showPreview ? Visibility.Collapsed : Visibility.Visible;
         PartsPreview.Children.Clear(); fillButtons.Clear();
-        if (entry == null) { UpdateSendControl(null); return; }
-        PreviewTitle.Text = entry.Title; PreviewTitle.Foreground = (Brush)new BrushConverter().ConvertFromInvariantString(entry.TitleForeground)!; PreviewMeta.Text = store.CategoryName(entry.CategoryId) + (entry.Tags.Length > 0 ? " · " + entry.Tags : ""); FavoriteButton.Content = entry.Favorite ? "★ 已收藏" : "☆ 收藏";
+        if (entry == null || !showPreview) { UpdateSendControl(entry); return; }
+        PreviewTitle.Text = entry.Title;
+        PreviewTitle.Background = SpeechTitleBrush.For(entry.TitleColor, false);
+        PreviewTitle.Foreground = SpeechTitleBrush.For(entry.TitleColor, true);
         foreach (var part in entry.Parts)
         {
             if (part.Kind == "text")
@@ -441,9 +444,10 @@ public partial class MainWindow : Window
         if (DesktopLink.IsIconic(target.Handle) || !DesktopLink.IsWindowVisible(target.Handle))
         {
             SetComposer(null);
-            if (IsVisible) { hiddenByTarget = true; Hide(); }
+            if (IsVisible && !shownFromTrayWhileTargetHidden) { hiddenByTarget = true; Hide(); }
             return;
         }
+        shownFromTrayWhileTargetHidden = false;
         RestoreHiddenByTarget();
         if (IsVisible) DesktopLink.Dock(this, target, store.Data.Settings.Side, collapsed, dockWidth.Width);
         if (fg != target.Handle) return;
@@ -564,22 +568,22 @@ public partial class MainWindow : Window
     }
     void Entry_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (!restoringEntrySelection) Preview();
+        if (!restoringEntrySelection) SetPreviewVisible(false);
     }
     async void ConfirmTrialChat_MouseDown(object sender, MouseButtonEventArgs e)
     {
         e.Handled = true;
         if (weChatQa == null || busy || modal || e.ClickCount != 1) return;
         var foreground = DesktopLink.GetForegroundWindow();
-        var candidate = DesktopLink.Windows().FirstOrDefault(item => item.Handle == foreground && WeChatDraftQa.Supported(item));
+        var candidate = DesktopLink.Windows().FirstOrDefault(item => item.Handle == foreground && SupportsDraftConfirmation(item));
         if (candidate != null && weChatQa.Arm(candidate, requireVisibleCaret: true))
         {
             if (target?.Handle != candidate.Handle) Bind(candidate, keepVerifiedQa: true);
-            Status("试用会话已确认。重新点击输入框，再双击文字样例，不会发送。");
+            Status(portableWechatText ? "微信草稿已确认。双击纯文字话术即可填入，不会发送。" : "试用会话已确认。重新点击输入框，再双击文字样例，不会发送。");
             return;
         }
         var chosen = target;
-        if (!WeChatDraftQa.Supported(chosen))
+        if (!SupportsDraftConfirmation(chosen))
         {
             Status("请先贴靠微信或企微，打开本人的文件传输助手。");
             return;
@@ -596,14 +600,24 @@ public partial class MainWindow : Window
                 if (ReferenceEquals(target, chosen) && DesktopLink.GetForegroundWindow() == chosen!.Handle &&
                     weChatQa.Arm(chosen, requireVisibleCaret: true))
                 {
-                    Status("试用会话已确认。重新点击输入框，再双击文字样例，不会发送。");
+                    Status(portableWechatText ? "微信草稿已确认。双击纯文字话术即可填入，不会发送。" : "试用会话已确认。重新点击输入框，再双击文字样例，不会发送。");
                     return;
                 }
             }
-            Status("未确认输入框，未填入、未发送。");
+            Status(weChatQa.ConfirmationFailure + "，未填入、未发送。");
         }
         finally { busy = false; }
     }
+    bool SupportsDraftConfirmation(TargetWindow? t) => WeChatDraftQa.Supported(t) &&
+        (!portableWechatText || t?.AppName == "微信");
+
+    string? GuardedRowText(Entry? row)
+    {
+        if (!portableWechatText) return WeChatQaSamples.DoubleClickDraft(store.Data.Settings.DoubleClickAction,row);
+        return target?.AppName == "微信" && composer == null && weChatQa?.IsArmed == true
+            ? WeChatQaSamples.PreviewDraft(store.Data.Settings.DoubleClickAction,row) : null;
+    }
+
     ContentPart? TrialAttachment(Entry? row) =>
         attachmentTrial && WeChatDraftQa.Supported(target) && row != null && row.DeletedAt == null &&
         store.Data.Settings.DoubleClickAction == "fill" && row.Parts.Count == 1 &&
@@ -619,7 +633,7 @@ public partial class MainWindow : Window
             qaGesture.Reset();
             return;
         }
-        var text = WeChatQaSamples.DoubleClickDraft(store.Data.Settings.DoubleClickAction,row);
+        var text = GuardedRowText(row);
         var attachment = TrialAttachment(row);
         if (text == null && attachment == null) { qaGesture.Reset(); return; }
         // WPF ListBoxItem focuses itself on mouse-down by default, even if the native
@@ -644,7 +658,7 @@ public partial class MainWindow : Window
         if (dragInProgress || item?.Content is not Entry entry || entry.Id != Selected?.Id) return;
         RememberCurrentSearch();
         if (weChatQa != null && WeChatDraftQa.Supported(target) &&
-            (WeChatQaSamples.DoubleClickDraft(store.Data.Settings.DoubleClickAction,entry) != null || TrialAttachment(entry) != null)) return;
+            (GuardedRowText(entry) != null || TrialAttachment(entry) != null)) return;
         if (store.Data.Settings.DoubleClickAction == "copy") await CopySelected();
         else if (store.Data.Settings.DoubleClickAction == "fill") await FillFromList();
         else SetPreviewVisible(true);
@@ -765,8 +779,10 @@ public partial class MainWindow : Window
         AddMenu(menu,"插入一条话术",()=>Edit(entry,true), SearchBox.Text.Length==0);
         AddMenu(menu,"编辑",()=>Edit(entry));
         var colors=new MenuItem { Header="标题背景色" };
+        void SetColor(string id) { store.Change(d=>d.Entries.First(x=>x.Id==entry.Id).TitleColor=id==""?null:id); Refresh(entry.Id); }
         foreach(var (id,name,_) in ReplyTitleColors.Options)
-            AddMenu(colors,name,()=>{ store.Change(d=>d.Entries.First(x=>x.Id==entry.Id).TitleColor=id==""?null:id); Refresh(entry.Id); });
+            AddMenu(colors,name,()=>SetColor(id));
+        AddMenu(colors,"自定义颜色",()=>{ if (TitleColorDialog.Pick(this,entry.TitleColor) is string hex) SetColor(hex); });
         menu.Items.Add(colors);
         AddMenu(menu,"自定义快捷键",()=>EditEntryShortcut(entry));
         var order=new MenuItem { Header="排序" }; AddMenu(order,"上移",()=>Reorder(-1)); AddMenu(order,"下移",()=>Reorder(1)); menu.Items.Add(order);
@@ -783,14 +799,15 @@ public partial class MainWindow : Window
     }
     void Manage_Click(object sender, RoutedEventArgs e)
     {
-        var menu = new ContextMenu();
+        var menu = ThemedMenu();
+        AddGroupChoices(menu);
         void Add(string label, Action action) { var item = new MenuItem { Header = label }; item.Click += (_, _) => Guard(action); menu.Items.Add(item); }
         Add("管理分类", () => { modal = true; try { new CategoryDialog(store) { Owner = this }.ShowDialog(); RefreshCategories(); Refresh(); } finally { modal = false; } });
         Add("导入文字表格（Excel / CSV）", ImportTextTable); Add("导出文字表格（CSV）", ExportCsv); Add("完整备份（包含附件）", Backup); Add("从完整备份恢复", Restore);
         Add("撤销最近一次删除", () => { var entry = store.Data.Entries.FirstOrDefault(x => x.Id == lastDeleted); if (entry != null) { store.RestoreEntry(entry.Id); Refresh(entry.Id); Status("已恢复。"); } });
         Add("打开资料保存位置", () => Process.Start(new ProcessStartInfo(store.Root) { UseShellExecute = true }));
         Add("打开本地测试会话", () => { var fixture = new TestChatWindow(); fixture.Show(); Bind(new TargetWindow(new WindowInteropHelper(fixture).Handle, Environment.ProcessId, "ReplyMate", fixture.Title, "本地测试窗口")); });
-        menu.PlacementTarget = (Button)sender; menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top; menu.IsOpen = true;
+        menu.PlacementTarget = (Button)sender; menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom; menu.IsOpen = true;
     }
     void Backup()
     {
@@ -889,7 +906,7 @@ public partial class MainWindow : Window
             var hit = listPoint.X >= 0 && listPoint.Y >= 0 && listPoint.X < EntryList.ActualWidth && listPoint.Y < EntryList.ActualHeight
                 ? EntryList.InputHitTest(listPoint) as DependencyObject : null;
             var item = hit == null ? null : ItemsControl.ContainerFromElement(EntryList, hit) as ListBoxItem;
-            bool qaRow = WeChatQaSamples.DoubleClickDraft(store.Data.Settings.DoubleClickAction, item?.Content as Entry) != null ||
+            bool qaRow = GuardedRowText(item?.Content as Entry) != null ||
                 TrialAttachment(item?.Content as Entry) != null;
             if (qaButton || qaRow) { handled = true; return (IntPtr)3; }
         }

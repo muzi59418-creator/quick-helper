@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -37,7 +36,7 @@ public sealed class LibraryStore
         saved.Title = saved.Title.Trim();
         var titleColor = ReplyTitleColors.Normalize(saved.TitleColor);
         saved.TitleColor = titleColor == "" ? null : titleColor;
-        if (saved.Title.Length == 0) saved.Title = MakeEntryTitle(saved.Parts);
+        if (saved.Title.Length == 0) throw new InvalidOperationException("请填写话术标题。");
         saved.UpdatedAt = DateTime.Now;
 
         Change(library => {
@@ -56,15 +55,6 @@ public sealed class LibraryStore
             library.Entries.Add(saved);
         });
         return saved;
-    }
-    static string MakeEntryTitle(IReadOnlyList<ContentPart> parts)
-    {
-        var firstText = parts.FirstOrDefault(part => part.Kind == "text");
-        if (firstText == null) return string.IsNullOrWhiteSpace(parts[0].Name) ? "附件" : parts[0].Name;
-
-        var text = firstText.Text.Trim().ReplaceLineEndings(" ");
-        var elements = new StringInfo(text);
-        return elements.LengthInTextElements <= 32 ? text : elements.SubstringByTextElements(0, 32);
     }
     public void MoveEntryToTrash(string id)
     {

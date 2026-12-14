@@ -25,15 +25,53 @@ public sealed class ContentPart
 }
 public static class ReplyTitleColors
 {
+    // Stable IDs keep old libraries readable. Only the rainbow is offered for new selections.
     public static IReadOnlyList<(string Id, string Name, string Hex)> Options { get; } =
         Array.AsReadOnly(new[] {
-            ("", "默认色", "#BD5506"), ("orange", "橙色", "#A84C10"),
-            ("blue", "蓝色", "#1265AE"), ("pink", "亮粉", "#B928AE"), ("purple", "紫色", "#743CAB"),
-            ("green", "绿色", "#2B721B"), ("rose", "玫红", "#AE3866"),
-            ("teal", "青色", "#087A79"), ("brown", "棕色", "#88582D"), ("slate", "深灰", "#465563")
+            ("", "默认色", "#FFFFFF"), ("red", "红色", "#EF4444"), ("orange", "橙色", "#FF8938"),
+            ("yellow", "黄色", "#FACC15"), ("green", "绿色", "#42BF26"), ("teal", "青色", "#00AFB4"),
+            ("blue", "蓝色", "#168BF8"), ("purple", "紫色", "#AB60F5")
         });
-    public static string Normalize(string? id) => Options.Any(o => o.Id == id) ? id! : "";
-    public static string Hex(string? id) => Options.First(o => o.Id == Normalize(id)).Hex;
+
+    static readonly Dictionary<string,string> Backgrounds = new(StringComparer.Ordinal)
+    {
+        ["pink"] = "#EE67FA", ["rose"] = "#F27D92", ["brown"] = "#C99566", ["slate"] = "#5B6975"
+    };
+    static ReplyTitleColors()
+    {
+        foreach (var item in Options.Where(o => o.Id.Length != 0)) Backgrounds.Add(item.Id, item.Hex);
+    }
+    public static string Normalize(string? id)
+    {
+        if (string.IsNullOrEmpty(id)) return "";
+        if (Backgrounds.ContainsKey(id)) return id;
+        return id.Length == 7 && id[0] == '#' && id.Skip(1).All(char.IsAsciiHexDigit)
+            ? id.ToUpperInvariant() : "";
+    }
+    public static string? BackgroundHex(string? id)
+    {
+        string color = Normalize(id);
+        return color.Length == 0 ? null : color[0] == '#' ? color : Backgrounds[color];
+    }
+    internal static bool UseWhiteInk(string hex)
+    {
+        static double Linear(int channel)
+        {
+            var value = channel / 255d;
+            return value <= .04045 ? value / 12.92 : Math.Pow((value + .055) / 1.055, 2.4);
+        }
+        var rgb = int.Parse(hex.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        var light = .2126 * Linear(rgb >> 16) + .7152 * Linear((rgb >> 8) & 255) + .0722 * Linear(rgb & 255);
+        return light < .1791287847; // Higher contrast of white or black text on this background.
+    }
+    // The legacy detail view displays the title as ink on white, not on its colored badge.
+    public static string Hex(string? id)
+    {
+        if (BackgroundHex(id) is not string hex) return "#BD5506";
+        if (UseWhiteInk(hex)) return hex;
+        var rgb = int.Parse(hex.AsSpan(1), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        return $"#{(rgb >> 16) / 2:X2}{((rgb >> 8) & 255) / 2:X2}{(rgb & 255) / 2:X2}";
+    }
 }
 public sealed class Entry
 {

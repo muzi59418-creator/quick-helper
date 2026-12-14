@@ -37,6 +37,16 @@ internal static class WeChatQaSamples
         text.StartsWith(DraftMarker, StringComparison.Ordinal) &&
         !string.IsNullOrWhiteSpace(text[DraftMarker.Length..]) &&
         !text.Any(c => (char.IsControl(c) && c is not ('\r' or '\n' or '\t')) || c is '\u2028' or '\u2029' or '\u202e');
+    internal static bool CanUsePreviewText(string? text) => text != null &&
+        text.Length is > 0 and <= 5000 && !string.IsNullOrWhiteSpace(text) &&
+        !text.Any(c => (char.IsControl(c) && c is not ('\r' or '\n' or '\t')) ||
+            c is '\u2028' or '\u2029' or '\u202d' or '\u202e' or >= '\u2066' and <= '\u2069');
+    internal static string? PreviewDraft(string action, Entry? row)
+    {
+        if (action != "fill" || row == null || row.DeletedAt != null || row.Parts.Count == 0 ||
+            !row.Parts.All(part => part.Kind == "text")) return null;
+        return CanUsePreviewText(row.PlainText) ? row.PlainText : null;
+    }
     internal static string? DoubleClickDraft(string action, Entry? row)
     {
         if (action != "fill" || row == null || row.DeletedAt != null ||

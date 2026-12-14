@@ -14,6 +14,11 @@ internal static class WeChatQaClipboard
             ? WriteAndPaste(() => Clipboard.SetText(text), stillSafe, hasCaret)
             : Task.FromResult<string?>("测试文字未核对");
 
+    internal static Task<string?> PastePreviewText(string text, Func<bool> stillSafe, Func<bool> hasCaret) =>
+        WeChatQaSamples.CanUsePreviewText(text)
+            ? WriteAndPaste(() => Clipboard.SetText(text), stillSafe, hasCaret)
+            : Task.FromResult<string?>("话术文字格式不支持自动填入");
+
     internal static Task<string?> PasteAttachment(DataObject data, Func<bool> stillSafe, Func<bool> hasCaret) =>
         WriteAndPaste(() => Clipboard.SetDataObject(data,true),stillSafe,hasCaret);
 

@@ -188,6 +188,10 @@ public static class LayoutChecks
             if (!Equals(blue.Content,"✓")) throw new InvalidOperationException("色板未显示选中颜色。");
             var save = Descendants(root).OfType<Button>().Single(b => Equals(b.Content,"保存并继续新增"));
             save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (editor.SavedId != null || bodies[1].Text != "下一段")
+                throw new InvalidOperationException("空标题未被拦截，或验证失败导致正文丢失。");
+            Descendants(root).OfType<TextBox>().Single(b => b.Tag == null).Text = "表情与分段";
+            save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var entry = store.Data.Entries.SingleOrDefault(e => e.Id == editor.SavedId);
             if (entry == null || entry.PlainText != string.Join(Environment.NewLine,"你好🙂2026/12/11","下一段"))
                 throw new InvalidOperationException("保存后正文或分段内容不一致。");
@@ -220,6 +224,7 @@ public static class LayoutChecks
                 var text = Descendants(root).OfType<TextBox>().Single(box => box.Tag is ContentPart);
                 var save = Descendants(root).OfType<Button>().Single(button => Equals(button.Content, "保存并继续新增"));
                 text.Text = body;
+                Descendants(root).OfType<TextBox>().Single(box => box.Tag == null).Text = body;
                 save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 if (editor.SavedId == null || store.Data.Entries.Single(e => e.Id == editor.SavedId).PlainText != body)
                     throw new InvalidOperationException("连续新增没有保存当前文字。");

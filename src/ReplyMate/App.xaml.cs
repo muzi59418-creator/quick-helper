@@ -15,7 +15,8 @@ public partial class App : Application
         if (e.Args.Contains("--diagnose-wecom")) { Environment.Exit(WeComFocusDiagnostic.Run(e.Args)); return; }
         var dataArg = Array.IndexOf(e.Args, "--data-dir");
         var root = dataArg >= 0 && e.Args.Length > dataArg + 1 ? Path.GetFullPath(e.Args[dataArg + 1]) : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ReplyMate");
-        if (File.Exists(Path.Combine(AppContext.BaseDirectory, ".quick-helper-portable-preview")))
+        bool portablePreview = File.Exists(Path.Combine(AppContext.BaseDirectory, ".quick-helper-portable-preview"));
+        if (portablePreview)
             root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "PreviewData"));
         bool isolatedQa = e.Args.Contains("--wechat-draft-qa");
         if (isolatedQa && (dataArg < 0 || e.Args.Length <= dataArg + 1 ||
@@ -31,7 +32,7 @@ public partial class App : Application
         instance = new Mutex(true, "Local\\ReplyMate_" + key, out var created);
         if (!created) { MessageBox.Show("这个资料库已经打开，请在任务栏找到“快捷小助手”。", "快捷小助手"); Shutdown(); return; }
         DispatcherUnhandledException += (_, ex) => { Log(root, ex.Exception); MessageBox.Show("操作未完成，已保留现有资料。\n" + ex.Exception.Message, "请重试"); ex.Handled = true; };
-        try { var store = new LibraryStore(root); if (isolatedQa) SeedWeChatQa(store); var window = new MainWindow(store, isolatedQa, visibleDraftTrial, visibleDraftTrial && File.Exists(Path.Combine(root,".synthetic-attachment-trial"))); MainWindow = window; window.Show(); }
+        try { var store = new LibraryStore(root); if (isolatedQa) SeedWeChatQa(store); var window = new MainWindow(store, isolatedQa, visibleDraftTrial, visibleDraftTrial && File.Exists(Path.Combine(root,".synthetic-attachment-trial")), portablePreview && !isolatedQa && !visibleDraftTrial); MainWindow = window; window.Show(); }
         catch (Exception ex) { Log(root, ex); MessageBox.Show("无法打开资料库，原文件没有被覆盖。\n" + ex.Message, "启动失败"); Shutdown(1); }
     }
     static void SeedWeChatQa(LibraryStore store) => store.Change(data =>

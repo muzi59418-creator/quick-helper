@@ -22,17 +22,16 @@ public sealed record SpeechGroupHeader(Category Category,bool Expanded)
 }
 public sealed class SpeechTitleBrush : IValueConverter
 {
-    static readonly Dictionary<string,string> Palette = new() {
-        ["orange"]="#FF8938",["blue"]="#168BF8",["pink"]="#EE67FA",["purple"]="#AB60F5",["green"]="#42BF26",
-        ["rose"]="#F27D92",["teal"]="#00AFB4",["brown"]="#C99566",["slate"]="#5B6975"
-    };
     public bool IsInk { get; set; }
-    public object Convert(object value,Type targetType,object parameter,CultureInfo culture)
+    public object Convert(object value,Type targetType,object parameter,CultureInfo culture) => For(value as string, IsInk);
+    internal static Brush For(string? id, bool ink)
     {
-        if (value is not string id || !Palette.TryGetValue(id,out var hex))
-            return IsInk ? (Brush)new BrushConverter().ConvertFromInvariantString("#BD5506")! : Brushes.Transparent;
-        if (IsInk) return id is "blue" or "slate" ? Brushes.White : Brushes.Black;
-        return (Brush)new BrushConverter().ConvertFromInvariantString(hex)!;
+        var hex = ReplyTitleColors.BackgroundHex(id);
+        if (hex == null && !ink) return Brushes.Transparent;
+        if (hex != null && ink) return ReplyTitleColors.UseWhiteInk(hex) ? Brushes.White : Brushes.Black;
+        var brush = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex ?? ReplyTitleColors.Hex(null)));
+        brush.Freeze();
+        return brush;
     }
     public object ConvertBack(object value,Type targetType,object parameter,CultureInfo culture) => throw new NotSupportedException();
 }
@@ -50,6 +49,7 @@ public partial class MainWindow
 
     void SetupOptimizationInteractions()
     {
+        SetupSidebarShell();
         UpdateSearchVisibility(); UpdateWindowToggles();
         hoverPause.Tick+=(_,_)=>ShowHoverCard();
         Closing+=(_,_)=>StopHover();
@@ -117,7 +117,7 @@ public partial class MainWindow
             });
             e.Handled=true;
         };
-        CategoryRail.ContextMenu=new ContextMenu();
+        CategoryRail.ContextMenu=ThemedMenu();
         CategoryRail.ContextMenuOpening+=(_,e)=>{
             if(FindVisualAncestor<ToggleButton>(e.OriginalSource as DependencyObject)!=null)return;
             var menu=CategoryRail.ContextMenu; menu.Items.Clear(); BuildPrimaryBlankMenu(menu);
@@ -142,7 +142,7 @@ public partial class MainWindow
     }
     void TrackHover(Entry? entry,Point position)
     {
-        if(dragInProgress||Mouse.LeftButton==MouseButtonState.Pressed||Mouse.RightButton==MouseButtonState.Pressed||entry==null) { StopHover();return; }
+        if(showPreview||dragInProgress||Mouse.LeftButton==MouseButtonState.Pressed||Mouse.RightButton==MouseButtonState.Pressed||entry==null) { StopHover();return; }
         if(hoverEntry?.Id==entry.Id&&(HoverPreviewLayer.Children.Count>0||(hoverPoint-position).Length<4))return;
         StopHover();hoverEntry=entry;hoverPoint=position;hoverPause.Start();
     }
@@ -154,10 +154,20 @@ public partial class MainWindow
     {
         hoverPause.Stop();
         var entry=hoverEntry;
-        if(entry==null||!EntryList.IsMouseOver||dragInProgress||EntryList.ContextMenu?.IsOpen==true||SearchHistoryOverlay.Visibility==Visibility.Visible)return;
+        if(entry==null||!EntryList.IsMouseOver||showPreview||dragInProgress||EntryList.ContextMenu?.IsOpen==true||SearchHistoryOverlay.Visibility==Visibility.Visible)return;
+        var card=CreateHoverCard(entry);
+        var w=card.Width;
+        card.Measure(new Size(w,Math.Max(50,EntryList.ActualHeight-6)));
+        var h=card.DesiredSize.Height;
+        Canvas.SetLeft(card,Math.Clamp(hoverPoint.X+7,0,Math.Max(0,EntryList.ActualWidth-w-3)));
+        Canvas.SetTop(card,Math.Clamp(hoverPoint.Y+14+h>EntryList.ActualHeight?hoverPoint.Y-h-7:hoverPoint.Y+14,0,Math.Max(0,EntryList.ActualHeight-h)));
+        HoverPreviewLayer.Children.Add(card);
+    }
+    internal Border CreateHoverCard(Entry entry)
+    {
         var title=new TextBlock { Text=entry.Title,TextWrapping=TextWrapping.Wrap,FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,0,0,4),
-            Background=(Brush)new SpeechTitleBrush().Convert(entry.TitleColor??"",typeof(Brush),null!,CultureInfo.InvariantCulture),
-            Foreground=(Brush)new SpeechTitleBrush { IsInk=true }.Convert(entry.TitleColor??"",typeof(Brush),null!,CultureInfo.InvariantCulture) };
+            HorizontalAlignment=HorizontalAlignment.Left, Background=SpeechTitleBrush.For(entry.TitleColor,false),
+            Foreground=SpeechTitleBrush.For(entry.TitleColor,true) };
         var panel=new StackPanel { Margin=new Thickness(6) }; panel.Children.Add(title);
         foreach(var part in entry.Parts)
         {
@@ -171,13 +181,10 @@ public partial class MainWindow
         }
         var w=Math.Min(310,Math.Max(140,EntryList.ActualWidth-20));
         var card=new Border { Child=new ScrollViewer { Content=panel,MaxHeight=Math.Min(460,Math.Max(50,EntryList.ActualHeight-16)),VerticalScrollBarVisibility=ScrollBarVisibility.Hidden },
-            Width=w,Background=Brushes.White,BorderBrush=Brushes.Black,BorderThickness=new Thickness(1) };
-        TextElement.SetForeground(card,Brushes.Black);
-        card.Measure(new Size(w,Math.Max(50,EntryList.ActualHeight-6)));
-        var h=card.DesiredSize.Height;
-        Canvas.SetLeft(card,Math.Clamp(hoverPoint.X+7,0,Math.Max(0,EntryList.ActualWidth-w-3)));
-        Canvas.SetTop(card,Math.Clamp(hoverPoint.Y+14+h>EntryList.ActualHeight?hoverPoint.Y-h-7:hoverPoint.Y+14,0,Math.Max(0,EntryList.ActualHeight-h)));
-        HoverPreviewLayer.Children.Add(card);
+            Width=w,Background=ThemeResources.BrushFor(this,"MenuPaper"),BorderBrush=ThemeResources.BrushFor(this,"MenuEdge"),
+            BorderThickness=new Thickness(1), CornerRadius=new CornerRadius(7) };
+        TextElement.SetForeground(card,ThemeResources.BrushFor(this,"WindowInk"));
+        return card;
     }
     void UpdateSearchVisibility()
     {
@@ -214,13 +221,16 @@ public partial class MainWindow
     void ShowSearchHistory()
     {
         if(BottomSearch.Visibility!=Visibility.Visible||SearchHistoryOverlay.Visibility==Visibility.Visible)return;
+        if (showPreview) SetPreviewVisible(false);
         StopHover(); var words=store.Data.Settings.SearchHistory;
-        var shell=new Border { BorderBrush=ThemeResources.BrushFor(this,"PanelEdge"),BorderThickness=new Thickness(1), Background=Brushes.White };
-        var panel=new StackPanel { Margin=new Thickness(6) }; shell.Child=panel;
+        var shell=new Border { BorderBrush=ThemeResources.BrushFor(this,"MenuEdge"),BorderThickness=new Thickness(1), Background=ThemeResources.BrushFor(this,"MenuPaper") };
+        var panel=new StackPanel { Margin=new Thickness(6) };
+        panel.Resources[typeof(Button)]=(Style)FindResource("SurfaceButton");
+        shell.Child=new ScrollViewer { Content=panel, VerticalScrollBarVisibility=ScrollBarVisibility.Auto };
         var top=new DockPanel(); panel.Children.Add(top);
         var clear=Ui.Button("清空",()=>Guard(()=>{store.Change(d=>d.Settings.SearchHistory.Clear());CloseHistory();}));
         clear.IsEnabled=words.Count>0; clear.Padding=new Thickness(5,1,5,1); DockPanel.SetDock(clear,Dock.Right);top.Children.Add(clear);
-        top.Children.Add(new TextBlock {Text="搜索记录",Foreground=Brushes.DimGray,VerticalAlignment=VerticalAlignment.Center});
+        top.Children.Add(new TextBlock {Text="搜索记录",Foreground=ThemeResources.BrushFor(this,"WindowInk"),VerticalAlignment=VerticalAlignment.Center});
         var chips=new WrapPanel(); panel.Children.Add(chips);
         if(words.Count==0)chips.Children.Add(new TextBlock { Text="暂无搜索记录",Margin=new Thickness(4) });
         foreach(var word in words)
@@ -287,25 +297,37 @@ public partial class MainWindow
         var top=cat?.ParentId==null?cat:store.Data.Categories.FirstOrDefault(c=>c.Id==cat.ParentId);
         groupScope=top?.GroupId;
     }
-    void SelectLocalGroup()
-    {
-        var group=store.Data.Groups.FirstOrDefault();
-        if(group==null)return;
-        groupScope=group.Id; RefreshCategories("all"); Refresh();
-    }
     void ConfigureScopeControl()
     {
-        var group=store.Data.Groups.FirstOrDefault();
-        ScopePicker.Visibility=group==null?Visibility.Collapsed:Visibility.Visible;
-        ScopePicker.Content=group?.Name??"";
-        if(group==null)return;
-        var menu=new ContextMenu();
-        AddMenu(menu,"删除分组",()=>{
-            if(MessageBox.Show(this,"删除这一组？组内分类和话术会移回本机话术，不删除内容。","删除分组",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
-            store.DeleteGroupKeepingEntries(group.Id);
-            groupScope=null; RefreshCategories("all"); Refresh();
-        });
-        ScopePicker.ContextMenu=menu;
+        var group = store.Data.Groups.FirstOrDefault(g => g.Id == groupScope);
+        if (group == null) groupScope = null;
+        ManageButton.ToolTip = group == null ? "切换分组及管理资料" : $"当前分组：{group.Name} · 切换分组及管理资料";
+    }
+    internal void AddGroupChoices(ContextMenu menu)
+    {
+        if (store.Data.Groups.Count == 0) return;
+        var choices = new MenuItem { Header="切换分组" };
+        void Choice(string? id, string name)
+        {
+            var item = new MenuItem { Header=name, IsChecked=id == groupScope };
+            item.Click += (_, _) => Guard(() => {
+                groupScope=id; SearchBox.Clear(); RefreshCategories("all"); Refresh();
+            });
+            choices.Items.Add(item);
+        }
+        Choice(null, "本机话术");
+        foreach (var group in store.Data.Groups) Choice(group.Id, group.Name);
+        if (store.Data.Groups.FirstOrDefault(g=>g.Id==groupScope) is SpeechGroup active)
+        {
+            choices.Items.Add(new Separator());
+            AddMenu(choices,"删除当前分组",()=>{
+                if(MessageBox.Show(this,$"删除分组「{active.Name}」？组内分类和话术会移回本机话术，不删除内容。","删除分组",MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+                store.DeleteGroupKeepingEntries(active.Id);
+                groupScope=null; RefreshCategories("all"); Refresh();
+            });
+        }
+        menu.Items.Add(choices);
+        menu.Items.Add(new Separator());
     }
 
     void AddMenu(ItemsControl parent,string label,Action action,bool enabled=true)
@@ -332,7 +354,7 @@ public partial class MainWindow
         if(entry.Parts.Any(p=>p.Kind!="text"))
         {
             // Clipboard supports one payload at a time: preserve the explicit per-part operation.
-            var menu=new ContextMenu { Placement=PlacementMode.MousePoint };
+            var menu=ThemedMenu(); menu.Placement=PlacementMode.MousePoint;
             for(int i=0;i<entry.Parts.Count;i++)
             {
                 var part=entry.Parts[i]; var item=new MenuItem { Header=(i+1)+" · "+(part.Kind=="text"?"文字":part.Name) };
@@ -444,7 +466,7 @@ public partial class MainWindow
         var cat=store.Data.Categories.FirstOrDefault(c=>c.Id==id);
         if(cat?.BackgroundColor is string custom)
             try{tab.Background=(Brush)new BrushConverter().ConvertFromInvariantString(custom)!;}catch(FormatException){}
-        var menu=new ContextMenu();tab.ContextMenu=menu;
+        var menu=ThemedMenu();tab.ContextMenu=menu;
         menu.Opened+=(_,_)=>{
             menu.Items.Clear();
             if(cat==null){BuildPrimaryBlankMenu(menu);return;}
@@ -517,21 +539,34 @@ public partial class MainWindow
     }
     void MainMenu_Click(object sender,RoutedEventArgs e)
     {
-        var menu=new ContextMenu { PlacementTarget=(Button)sender,Placement=PlacementMode.Top };
-        AddMenu(menu,"使用帮助",()=>MessageBox.Show(this,"双击话术只填入已识别的聊天输入框。\n停留在话术上可查看图文预览。\n右击分类或话术可管理资料。","快捷小助手使用帮助"));
+        var menu=BuildMainMenu();
+        menu.PlacementTarget=(Button)sender; menu.Placement=PlacementMode.Top;
+        menu.IsOpen=true;
+    }
+    internal ContextMenu BuildMainMenu()
+    {
+        var menu=ThemedMenu();
         var theme=new MenuItem { Header="主题风格" };
-        AddMenu(theme,"清新绿",()=>SetTheme(Preferences.GreenTheme));AddMenu(theme,"玻璃黏土",()=>SetTheme(Preferences.ClayGlassTheme)); menu.Items.Add(theme);
-        AddMenu(menu,"界面模块设置",()=>OpenSettings("界面设置"));
+        void ThemeChoice(string name, string id)
+        {
+            var choice = new MenuItem { Header=name, IsChecked=Preferences.NormalizeTheme(store.Data.Settings.Theme)==id };
+            choice.Click += (_,_) => Guard(() => SetTheme(id));
+            theme.Items.Add(choice);
+        }
+        ThemeChoice("清新绿",Preferences.GreenTheme);
+        ThemeChoice("玻璃黏土",Preferences.ClayGlassTheme);
+        menu.Items.Add(theme);
         AddMenu(menu,"快捷键",()=>OpenSettings("快捷键"));
+        menu.Items.Add(new Separator());
         var import=new MenuItem { Header="导入" };AddMenu(import,"导入文字表格",ImportTextTable);AddMenu(import,"恢复完整备份",Restore); menu.Items.Add(import);
         var export=new MenuItem { Header="导出" };AddMenu(export,"导出文字表格",ExportCsv);AddMenu(export,"完整备份",Backup);menu.Items.Add(export);
         AddMenu(menu,"管理分类",()=>{new CategoryDialog(store){Owner=this}.ShowDialog();RefreshCategories();Refresh();});
-        AddMenu(menu,"最近使用",()=>CategoryFilter.SelectedValue="recent");
         AddMenu(menu,"回收站",()=>CategoryFilter.SelectedValue="trash");
-        menu.IsOpen=true;
+        return menu;
     }
     void SetTheme(string theme)
     {
+        StopHover(); CloseHistory();
         store.Change(d=>d.Settings.Theme=theme);ThemeResources.ApplyMain(this,theme);SyncContentTabs();SyncCategoryRail();
     }
 }
