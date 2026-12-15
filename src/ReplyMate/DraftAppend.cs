@@ -92,12 +92,42 @@ internal sealed class DraftAppend(TargetWindow owner,DesktopLink.Rect bounds,byt
     string? heldRow;
     uint? pendingUp;
     long pendingSince;
-    internal bool RowDown(string id)
+    uint? downTick,upTick;
+    long downTime=-1;
+    bool ownSidebar,sidebarPulse;
+    internal bool Held => heldRow!=null;
+    internal bool RowDown(string id,int timestamp,long time,bool sidebarOwnsFocus)
     {
-        if (!Ready || string.IsNullOrEmpty(id)) return false;
+        if (!Ready || string.IsNullOrEmpty(id) || sidebarPulse) return false;
         heldRow=id;
+        downTick=unchecked((uint)timestamp);
+        downTime=time;
+        upTick=null;
+        ownSidebar=sidebarOwnsFocus;
         return true;
     }
+    // GetLastInputInfo is asynchronous: the tick for a real WPF event
+    // sometimes lands *after* its handler. Consume a late stamp once only.
+    internal bool MatchRowTick(uint tick,long time)
+    {
+        if (claimed || revoked || downTime<0 || time<downTime || time-downTime>100) return false;
+        if (tick==downTick) { downTick=null; return true; }
+        if (tick==upTick) { upTick=null; return true; }
+        return false;
+    }
+    // When our sidebar itself owns keyboard focus, a stationary pointer can
+    // also report one unclassified input during its routed click. WPF cancels
+    // the ticket on any key/wheel/other row. It cannot leave the panel until
+    // the real same-row up and matching second down have completed. This is
+    // never applicable while the chat itself could be accepting user input.
+    internal bool HoldPanelPulse(bool onSidebar,bool pressed,long time)
+    {
+        if (!ownSidebar || !onSidebar || sidebarPulse || claimed || revoked || PendingUp ||
+            pressed!=Held || downTime<0 || time<downTime || time-downTime>100) return false;
+        sidebarPulse=true;
+        return true;
+    }
+    internal bool PanelCurrent(bool onSidebar) => !sidebarPulse || claimed || onSidebar;
     internal bool PendingUp => pendingUp.HasValue;
     internal bool WithinUpDeadline(long time) => !PendingUp || time>=pendingSince && time-pendingSince<=100;
     internal bool HoldUp(uint tick,long time)
@@ -113,6 +143,7 @@ internal sealed class DraftAppend(TargetWindow owner,DesktopLink.Rect bounds,byt
         if (heldRow!=id || !WithinUpDeadline(time) || pendingUp is uint tick && unchecked((uint)timestamp)!=tick)
         { Revoke(); return false; }
         heldRow=null;
+        upTick=unchecked((uint)timestamp);
         pendingUp=null;
         return true;
     }
@@ -170,9 +201,12 @@ internal sealed partial class WeChatDraftQa
         inputAt=input.Tick; cursorAt=cursor;
         return ok;
     }
-    public void RowPress(string id)
+    public void RowPress(string id,int timestamp)
     {
-        if (append is {} item && !item.RowDown(id)) CancelAppend();
+        if (append is not {} item) return;
+        if (!item.RowDown(id,timestamp,Environment.TickCount64,DesktopLink.GetForegroundWindow()==sidebar))
+            CancelAppend();
+        else DraftTrace.Mark(DraftEvent.AppendRowDown);
     }
     public void RowRelease(string id,int timestamp)
     {
@@ -181,6 +215,7 @@ internal sealed partial class WeChatDraftQa
         if (!item.RowUp(id,timestamp,Environment.TickCount64) || !InputUnchanged(true))
         { DraftTrace.Mark(DraftEvent.AppendUnpairedUp); CancelAppend(); }
         else if (pending) DraftTrace.Mark(DraftEvent.AppendPairedUp);
+        else DraftTrace.Mark(DraftEvent.AppendRowUp);
     }
 
 
@@ -308,13 +343,26 @@ internal sealed partial class WeChatDraftQa
             pt.X<box.Right && pt.Y<box.Bottom;
         if (!AppendCurrent(item) || !item.WithinUpDeadline(now))
         { DraftTrace.Mark(DraftEvent.AppendExpired); CancelAppend(); return; }
+        if (!item.PanelCurrent(foreground==sidebar))
+        { DraftTrace.Mark(DraftEvent.AppendPanelLost); CancelAppend(); return; }
         if (pressed && !down && (!onPanel || item.PendingUp))
         { DraftTrace.Mark(DraftEvent.AppendOutside); CancelAppend(); return; }
         if (!InputUnchanged(pressed!=down && onPanel,out var changed))
         {
-            if (pressed || !onPanel || changed is not uint tick || !item.HoldUp(tick,now))
-            { DraftTrace.Mark(DraftEvent.AppendInput); CancelAppend(); return; }
-            DraftTrace.Mark(DraftEvent.AppendPendingUp);
+            if (!onPanel || changed is not uint tick)
+            {
+                DraftTrace.Mark(!onPanel ? DraftEvent.AppendStationaryOutside : DraftEvent.AppendSampleFailed);
+                CancelAppend(); return;
+            }
+            if (item.MatchRowTick(tick,now)) DraftTrace.Mark(DraftEvent.AppendRoutedTick);
+            else if (item.HoldPanelPulse(foreground==sidebar,pressed,now)) DraftTrace.Mark(DraftEvent.AppendSidebarPulse);
+            else if (!pressed && item.HoldUp(tick,now)) DraftTrace.Mark(DraftEvent.AppendPendingUp);
+            else
+            {
+                DraftTrace.Mark(pressed ? DraftEvent.AppendHeldTick :
+                    item.Held ? DraftEvent.AppendInput : DraftEvent.AppendAfterUpTick);
+                CancelAppend(); return;
+            }
         }
         if (foreground==sidebar && item.Result!=null &&
             WeChatQaSamples.CanReturnToBoundEditor(true,item.LastVisible,now)) return;
@@ -349,7 +397,7 @@ internal sealed partial class WeChatDraftQa
     {
         if (append is not {} item) return OriginalGesture();
         var active=DesktopLink.GetForegroundWindow();
-        if (item.Ready && InputUnchanged(true) && AppendCurrent(item) && ReferenceEquals(boundCandidate?.Invoke(active,false),target) &&
+        if (item.Ready && item.PanelCurrent(active==sidebar) && InputUnchanged(true) && AppendCurrent(item) && ReferenceEquals(boundCandidate?.Invoke(active,false),target) &&
             (active==target!.Handle && StillEditor(item) ||
                 WeChatQaSamples.CanReturnToBoundEditor(active==sidebar,item.LastVisible,Environment.TickCount64)))
         { GestureBlock=null; return true; }

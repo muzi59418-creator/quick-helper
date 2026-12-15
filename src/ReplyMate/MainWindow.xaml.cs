@@ -718,7 +718,7 @@ public partial class MainWindow : Window
             DraftTrace.Mark(row.IsNestedInList ? DraftEvent.FirstNested : DraftEvent.FirstDirect);
             firstDraftReady=listDraft.QaDoubleClickAllowed();
             firstDraftEpoch=listDraft.GestureEpoch;
-            if (firstDraftReady) listDraft.RowPress(row.Id);
+            if (firstDraftReady) listDraft.RowPress(row.Id,e.Timestamp);
         }
         if (!qaGesture.Observe(row.Id,e.ClickCount))
         {

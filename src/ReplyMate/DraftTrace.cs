@@ -27,7 +27,9 @@ internal enum DraftEvent
     ClipboardStaged, ClipboardUnsupported, ClipboardStageDenied, ClipboardDispatchDenied, ClipboardDispatch,
     ClipboardInterrupted, ClipboardSessionLost, ClipboardBudgetExceeded, ClipboardCaretMissing, ClipboardStagedChanged,
     RecheckInputOwner, RecheckCurrentRow, RecheckGroupDeadline, BlinkHandoff,
-    AppendOutside, AppendPendingUp, AppendUnpairedUp, AppendPairedUp
+    AppendOutside, AppendPendingUp, AppendUnpairedUp, AppendPairedUp,
+    AppendSampleFailed, AppendStationaryOutside, AppendHeldTick, AppendAfterUpTick,
+    AppendRoutedTick, AppendSidebarPulse, AppendPanelLost, AppendRowDown, AppendRowUp
 }
 
 internal static class DraftTrace

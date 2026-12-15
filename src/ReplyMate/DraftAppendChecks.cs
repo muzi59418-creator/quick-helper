@@ -90,21 +90,37 @@ internal static class DraftAppendChecks
             return item;
         }
         var valid=Seed();
-        Check(!valid.HoldUp(70891,70891) && valid.RowDown("a") && !valid.Ready);
-        Check(!valid.RowDown("a") && valid.HoldUp(70891,70891) && !valid.HoldUp(70892,70892));
+        Check(!valid.HoldUp(70891,70891) && valid.RowDown("a",70875,70875,true) && !valid.Ready);
+        Check(!valid.RowDown("a",70876,70876,true) && valid.HoldUp(70891,70891) && !valid.HoldUp(70892,70892));
         Check(!valid.Claim() && valid.RowUp("a",70891,70904) && valid.Ready && !valid.PendingUp);
         Check(valid.Valid(Chat,Box,Title,6,71016) && valid.Claim() && !valid.Claim() &&
             valid.Witness(Picture("first"),71117) && !valid.Valid(Chat,Box,Title,6,71704));
         foreach (var scenario in new[]{"other","key","late","before"})
         {
             var item=Seed();
-            Check(item.RowDown("a") && item.HoldUp(70891,70891));
+            Check(item.RowDown("a",70875,70875,true) && item.HoldUp(70891,70891));
             Check(!item.RowUp(scenario=="other"?"b":"a",scenario=="key"?70890:70891,
                 scenario=="late"?70992:scenario=="before"?70890:70904) && !item.Ready && !item.Claim());
         }
         var wrap=Seed();
-        Check(wrap.RowDown("a") && wrap.HoldUp(uint.MaxValue,70891) &&
+        Check(wrap.RowDown("a",70875,70875,true) && wrap.HoldUp(uint.MaxValue,70891) &&
             wrap.RowUp("a",-1,70900) && wrap.Ready);
+        var held=Seed();
+        Check(held.RowDown("a",70875,70875,true) && !held.HoldPanelPulse(false,true,70891) &&
+            !held.HoldPanelPulse(true,false,70891) && held.HoldPanelPulse(true,true,70891) &&
+            !held.HoldPanelPulse(true,true,70892) && !held.Ready && !held.PanelCurrent(false) &&
+            held.RowUp("a",70928,70928) && !held.PanelCurrent(false) && held.PanelCurrent(true) &&
+            held.Claim() && held.PanelCurrent(false));
+        var after=Seed();
+        Check(after.RowDown("a",70875,70875,true) && after.RowUp("a",70889,70889) &&
+            after.HoldPanelPulse(true,false,70891) && !after.PanelCurrent(false) && !after.RowDown("b",71105,71105,true));
+        var direct=Seed();
+        Check(direct.RowDown("a",70875,70875,false) && !direct.HoldPanelPulse(true,true,70891) &&
+            direct.MatchRowTick(70875,70891) && !direct.MatchRowTick(70875,70892) &&
+            direct.RowUp("a",70900,70900) && direct.MatchRowTick(70900,70915) && !direct.HoldPanelPulse(true,false,70915));
+        var stale=Seed();
+        Check(stale.RowDown("a",70875,70875,true) && !stale.MatchRowTick(70875,70976) &&
+            !stale.HoldPanelPulse(true,true,70976));
     }
     sealed class Synthetic : IListDraftGuard
     {
@@ -118,9 +134,9 @@ internal static class DraftAppendChecks
         public string AppLabel=>"微信";
         public bool UsedDirectInput=>false;
         public void CancelAppend()=>Ticket?.Revoke();
-        public void RowPress(string id)
+        public void RowPress(string id,int timestamp)
         {
-            if (Ticket!=null) Check(Ticket.RowDown(id) && Ticket.HoldUp(101,610) && !Ticket.Ready);
+            if (Ticket!=null) Check(Ticket.RowDown(id,timestamp,600,true) && Ticket.HoldUp(101,610) && !Ticket.Ready);
         }
         public void RowRelease(string id,int timestamp)
         {

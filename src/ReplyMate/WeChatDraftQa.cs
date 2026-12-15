@@ -19,7 +19,7 @@ internal interface IListDraftGuard
     bool QaDoubleClickAllowed()=>QaListGestureAllowed();
     Task<bool> TryDoubleClick(string text)=>TryFill(text,true);
     void CancelAppend() {}
-    void RowPress(string id) {}
+    void RowPress(string id,int timestamp) {}
     void RowRelease(string id,int timestamp) {}
     string? GestureBlock { get; }
     Task<bool> TryFill(string text,bool fromListGesture);
