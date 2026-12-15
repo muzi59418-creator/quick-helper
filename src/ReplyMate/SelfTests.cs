@@ -45,12 +45,10 @@ public static class SelfTests
             var before = File.ReadAllText(store.DataFile);
             var reject = new CsvImportDialog(CsvTransfer.Template+"合格,正文,分类,\r\n缺正文,,分类,\r\n",store,requireTemplate:true);
             Assert(reject.Result == null && File.ReadAllText(store.DataFile)==before);
-            reject.Close();
             Throws(() => new CsvImportDialog("分类,正文\n测试,文字",store,requireTemplate:true));
             var accept = new CsvImportDialog(CsvTransfer.Template+"合格,正文,分类,二级\r\n",store,requireTemplate:true);
             Assert(accept.Result?.Rows.Single().CategoryPath == "分类 / 二级");
             Assert(File.ReadAllText(store.DataFile)==before);
-            accept.Close();
         });
         Test("CSV 映射自定义列名且保留正文空白与表情", () => {
             var s = new LibraryStore(Path.Combine(root,"csv-mapping"));
