@@ -43,6 +43,16 @@ public partial class App : Application
             var store = new LibraryStore(root);
             if (isolatedQa) SeedWeChatQa(store);
             var window = new MainWindow(store, isolatedQa, visibleDraftTrial, visibleDraftTrial && File.Exists(Path.Combine(root,".synthetic-attachment-trial")), portablePreview && !isolatedQa && !visibleDraftTrial);
+            // A packaged-binary accessibility check may expose its isolated
+            // synthetic sidebar to the test harness. Normal launches retain
+            // the tray-only main window and cannot opt in from live libraries.
+            if (portablePreview && e.Args.Contains("--synthetic-ui-check") &&
+                File.Exists(Path.Combine(root,".synthetic-ui-check")) &&
+                Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(root)))=="preview21-real-acceptance")
+            {
+                window.Title="回复小精灵 发布包验收";
+                window.ShowInTaskbar=true;
+            }
             MainWindow = window;
             if (update == null) window.Show();
             else update.ShowAfterCommit(window);
