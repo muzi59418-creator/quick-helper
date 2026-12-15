@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
@@ -43,19 +44,21 @@ internal sealed record WeChatDraftHeader(bool SearchActive,byte[] Title)
     static T Sample<T>(Bitmap frame,Func<int[],T> read,T unavailable)
     {
         int w=frame.Width,h=frame.Height;
-        int[] pixels=new int[w*h];
+        // With a 321-pixel title this scan exceeds the large object threshold.
+        // Rent a scratch buffer and scrub it (including unused capacity).
+        int[] pixels=ArrayPool<int>.Shared.Rent(w*h);
         try
         {
             var bits=frame.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
             try
             {
                 if(bits.Stride!=w*4) return unavailable;
-                Marshal.Copy(bits.Scan0,pixels,0,pixels.Length);
+                Marshal.Copy(bits.Scan0,pixels,0,w*h);
             }
             finally { frame.UnlockBits(bits); }
             return read(pixels);
         }
-        finally { Array.Clear(pixels); }
+        finally { ArrayPool<int>.Shared.Return(pixels,clearArray:true); }
     }
 
     static bool Search(int[] pixels,int stride)

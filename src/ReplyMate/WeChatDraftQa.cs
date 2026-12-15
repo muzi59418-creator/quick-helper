@@ -84,6 +84,22 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         }
     }
     ComposerPress? autoPending, awaitingCaret, returningForCaret;
+    // A destination validated at the beginning and end of a slow image
+    // conversion can still have lost focus in between. Latch observed changes;
+    // returning to the same chat cannot resume a partially entered phrase.
+    internal sealed class MixedWatch(nint owner,nint editor,bool held)
+    {
+        bool permitRelease=held;
+        internal bool Cancelled { get; private set; }
+        internal bool Observe(nint foreground,nint focus,bool pressed,bool interrupt)
+        {
+            if (Cancelled || foreground==0 || foreground!=owner || focus==0 || focus!=editor ||
+                interrupt || pressed && !permitRelease) Cancelled=true;
+            if (!pressed) permitRelease=false;
+            return !Cancelled;
+        }
+    }
+    MixedWatch? mixedWatch;
     // Only an actual held button over the attached editor, with our own panel
     // foreground, may wait for mouse activation. This is NOT a ComposerPress.
     // It never reads the background window, requests focus or supplies a title.
@@ -470,6 +486,12 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             returnGap.End(); Disarm(); down=pressed; return;
         }
         var foreground = DesktopLink.GetForegroundWindow();
+        if (mixedWatch is {} watch)
+        {
+            if (!watch.Cancelled && !WatchCurrent(watch,foreground,pressed)) Disarm();
+            down=pressed;
+            return;
+        }
         // The timer observes the same transfer, not another retry. Never sample
         // the screen or grant permission on a zero or unrelated foreground.
         if (returnGap.Active && foreground!=sidebar && foreground!=target?.Handle)
@@ -631,24 +653,41 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
 
     internal Task<bool> TryFillMixed(Func<IReadOnlyList<WechatMixedDraft.Part>> prepare, Func<bool> stillThisGesture)
     {
-        if(!previewTextOnly || target?.AppName!="微信" || enterprise ||
+        if(mixedWatch!=null || !previewTextOnly || target?.AppName!="微信" || enterprise ||
             !WeChatAttachmentTrial.ClientVersionMatches(target.ProcessId,false))
             return Task.FromResult(false);
         return TryFillCore(async (safe,caret)=>
         {
             var editor=EditorOwner();
-            if(editor==0) return "无法核对微信输入框，未填入";
-            var plan=await Task.Run(prepare);
+            if(editor==0 || target==null || mixedWatch!=null) return "无法核对微信输入框，未填入";
+            var watch=mixedWatch=new MixedWatch(target.Handle,editor,DesktopLink.KeyDown(1));
             bool ThisEditor()
             {
                 if (!stillThisGesture()) { DraftTrace.Mark(DraftEvent.RecheckCurrentRow); return false; }
-                if (!safe()) return false;
-                if (EditorOwner()==editor) return true;
-                DraftTrace.Mark(DraftEvent.RecheckInputOwner);
-                return false;
+                return !watch.Cancelled && safe() &&
+                    WatchCurrent(watch,DesktopLink.GetForegroundWindow(),DesktopLink.KeyDown(1));
             }
-            return await WechatMixedDraft.Fill(plan,sidebar,ThisEditor,caret,()=>MixedContinuationCaret(editor));
+            try
+            {
+                var plan=await Task.Run(prepare);
+                return await WechatMixedDraft.Fill(plan,sidebar,ThisEditor,caret,()=>MixedContinuationCaret(editor));
+            }
+            finally { mixedWatch=null; }
         },true);
+    }
+
+    bool WatchCurrent(MixedWatch watch,nint foreground,bool pressed)
+    {
+        // No background pixels. Query the editor's owner only for the
+        // foreground chat. Never interpret the helper's own Ctrl+V as input.
+        bool chat=foreground==target?.Handle;
+        var owner=chat ? EditorOwner() : 0;
+        bool interrupt=DesktopLink.KeyDown(2) || DesktopLink.KeyDown(4) ||
+            DesktopLink.KeyDown(0x09) || DesktopLink.KeyDown(0x0d) || DesktopLink.KeyDown(0x1b);
+        if (watch.Observe(foreground,owner,pressed,interrupt)) return true;
+        DraftTrace.Mark(!chat ? DraftEvent.RecheckForeground :
+            pressed || interrupt ? DraftEvent.ClipboardInterrupted : DraftEvent.RecheckInputOwner);
+        return false;
     }
 
     // Active only across one accepted foreground request. No retry of the

@@ -203,6 +203,33 @@ internal static class DraftFocusChecks
         Check(!WeChatMixedCaret.HasVisibleCaret(new int[1112*132],1112,132),"未拒绝超限画面");
     }
 
+    internal static void InterruptedMixed()
+    {
+        var parts=new WechatMixedDraft.Part[]{new("前",null),new(null,new byte[]{1}),new("后",null)};
+        const int app=41,editor=42;
+        foreach(var scenario in new[]{"ok","switch","hidden","owner","click","escape"})
+        {
+            var watch=new WeChatDraftQa.MixedWatch(app,editor,true);
+            Check(watch.Observe(app,editor,true,false) && watch.Observe(app,editor,false,false),
+                "原双击松开不能取消图文");
+            int dispatched=0;
+            var issue=WechatMixedDraft.FillOrdered(parts,()=>watch.Observe(app,editor,false,false),p=>{
+                if (++dispatched==1)
+                {
+                    // A single intervening timer change followed by a return
+                    // would be invisible to the ordinary per-part check.
+                    watch.Observe(scenario=="switch"?77:scenario=="hidden"?0:app,
+                        scenario=="owner"?91:editor,scenario=="click",scenario=="escape");
+                }
+                return Task.FromResult<string?>(null);
+            }).GetAwaiter().GetResult();
+            Check(scenario=="ok" ? issue==null && dispatched==3 && !watch.Cancelled :
+                issue!=null && dispatched==1 && watch.Cancelled,"图文中途切出又返回不应重放："+scenario);
+        }
+        Check(!new WeChatDraftQa.MixedWatch(app,editor,false).Observe(app,editor,true,false),
+            "起始时已经松开，后续点击不得当作原双击");
+    }
+
     internal static void SidebarBlink(bool positive)
     {
         var panel=(IntPtr)11;
