@@ -20,6 +20,7 @@ public sealed class CsvImportDialog : AppDialog
     readonly DataGrid table = new() { IsReadOnly = true, AutoGenerateColumns = false, CanUserAddRows = false, SelectionMode = DataGridSelectionMode.Single, HeadersVisibility = DataGridHeadersVisibility.Column, EnableRowVirtualization = true, MinHeight = 120 };
     readonly Button confirm;
     bool ready;
+    readonly bool template;
     public ImportPreview? Result { get; private set; }
     record ColumnChoice(int Index, string Name);
     public CsvImportDialog(string csv, LibraryStore store, string? groupId = null)
@@ -32,6 +33,7 @@ public sealed class CsvImportDialog : AppDialog
     {
         this.rows = rows; this.store = store; this.rowNumbers = rowNumbers; this.groupId = groupId;
         if (rows.Count == 0) throw new System.IO.InvalidDataException("表格为空。");
+        template = CsvTransfer.IsTemplate(rows[0]);
         var detected = CsvTransfer.DetectColumns(rows[0]);
         Title = "导入文字表格 · 预览"; Width = 930; Height = 720; MinWidth = 700; MinHeight = 600;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -51,7 +53,9 @@ public sealed class CsvImportDialog : AppDialog
             AutomationProperties.SetName(combo,labels[i]); selectors[i] = combo;
             combo.SelectionChanged += (_,_) => UpdatePreview(); cell.Children.Add(combo); mapping.Children.Add(cell);
         }
-        top.Children.Add(mapping); top.Children.Add(split);
+        if(template)
+            top.Children.Add(Ui.Label("已识别话术模板：标题、正文、一级分类必填；二级分类可留空。"));
+        else { top.Children.Add(mapping); top.Children.Add(split); }
         split.Checked += (_,_) => UpdatePreview(); split.Unchecked += (_,_) => UpdatePreview();
         top.Children.Add(Ui.Label("完全重复（标题、正文、分类和标签均相同）及空正文会跳过；取消不会改动资料。点选一行可查看完整正文。"));
         var bottom = new StackPanel(); DockPanel.SetDock(bottom,Dock.Bottom); panel.Children.Add(bottom);
@@ -75,6 +79,7 @@ public sealed class CsvImportDialog : AppDialog
         {
             int Selected(int i) => selectors[i].SelectedValue is int index ? index : -1;
             var map = new CsvColumns(Selected(0),Selected(1),Selected(2),Selected(3),Selected(4),split.IsChecked == true);
+            if(template) CsvTransfer.ValidateTemplateRows(rows,rowNumbers);
             var preview = CsvTransfer.PreviewRows(rows,store,map,rowNumbers,groupId);
             Result = preview; table.ItemsSource = preview.Lines;
             summary.Text = $"将导入 {preview.Rows.Count} 条；跳过：完全重复 {preview.Duplicates} 条，空正文 {preview.Empty} 条，分类问题 {preview.Invalid} 条。确认后会先备份现有资料。";

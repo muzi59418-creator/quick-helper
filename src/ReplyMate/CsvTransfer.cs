@@ -19,6 +19,28 @@ public record ImportPreview(List<ImportRow> Rows, int Duplicates, int Empty)
 public record CsvColumns(int Title, int Body, int Category, int Tags, int Subcategory = -1, bool SplitCategoryPath = false);
 public static class CsvTransfer
 {
+    internal const string Template = "标题,正文,一级分类,二级分类\r\n";
+    internal static bool IsTemplate(IReadOnlyList<string> header) =>
+        header.SequenceEqual(new[] { "标题","正文","一级分类","二级分类" },StringComparer.Ordinal);
+
+    internal static void ValidateTemplateRows(IReadOnlyList<List<string>> rows,IReadOnlyList<int>? rowNumbers)
+    {
+        var errors = new List<string>();
+        for(int i=1;i<rows.Count;i++)
+        {
+            var cells=rows[i];
+            if(cells.All(string.IsNullOrWhiteSpace)) continue;
+            var row = rowNumbers?[i] ?? i+1;
+            if(cells.Count>4 && cells.Skip(4).Any(c=>!string.IsNullOrWhiteSpace(c)))
+                errors.Add($"第 {row} 行第 5 列起：模板只有四列。");
+            for(int column=0;column<3;column++)
+                if(column>=cells.Count || string.IsNullOrWhiteSpace(cells[column]))
+                    errors.Add($"第 {row} 行第 {column+1} 列（{rows[0][column]}）：必填。");
+        }
+        if(errors.Count>0) throw new InvalidDataException(string.Join("；",errors.Take(8)) +
+            (errors.Count>8 ? $"（共 {errors.Count} 个问题）" : ""));
+    }
+
     public static List<List<string>> Parse(string csv)
     {
         var rows = new List<List<string>>(); var row = new List<string>(); var cell = new StringBuilder(); bool quoted = false;

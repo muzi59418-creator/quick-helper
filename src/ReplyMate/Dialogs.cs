@@ -782,30 +782,32 @@ public sealed class CategoryDialog : AppDialog
 }
 public sealed class SettingsDialog : AppDialog
 {
-    public SettingsDialog(LibraryStore store, Action? importText = null, Action? exportText = null, Action? backup = null, Action? restore = null, string initialPage = "常用设置") : base(store.Data.Settings.Theme)
+    public SettingsDialog(LibraryStore store, Action? importText = null, Action? exportText = null, Action? backup = null, Action? restore = null, string initialPage = "常用设置", Action? downloadTemplate = null) : base(store.Data.Settings.Theme)
     {
         Title = "设置"; Width = 588; Height = 594; MinWidth = 530; MinHeight = 440;
         WindowStartupLocation = WindowStartupLocation.CenterOwner; WindowStyle = WindowStyle.None;
         System.Windows.Shell.WindowChrome.SetWindowChrome(this,new System.Windows.Shell.WindowChrome { CaptionHeight=32, ResizeBorderThickness=new Thickness(4), GlassFrameThickness=new Thickness(0) });
-        var paper = Tone("RootPaper");
-        var edge = Tone("PreviewEdge");
-        var selected = Tone("SelectedTabInk");
-        var bar = Tone("PanelBar");
-        var barInk = Tone("BarInk");
-        var root = new DockPanel { Background=paper };
-        Content = new Border { BorderBrush=Tone("PanelEdge"), BorderThickness=new Thickness(1), Child=root };
-        var title = new DockPanel { Height=32, Background=bar };
+        var root = new DockPanel();
+        root.SetResourceReference(Panel.BackgroundProperty,"RootPaper");
+        var frame = new Border { BorderThickness=new Thickness(1), Child=root };
+        frame.SetResourceReference(Border.BorderBrushProperty,"PanelEdge");
+        Content = frame;
+        var title = new DockPanel { Height=32 };
+        title.SetResourceReference(Panel.BackgroundProperty,"PanelBar");
         DockPanel.SetDock(title,Dock.Top); root.Children.Add(title);
         foreach (var (glyph,name,action) in new (string,string,Action)[] { ("×","关闭",Close), ("−","最小化",()=>WindowState=WindowState.Minimized) })
         {
-            var button = new Button { Content=glyph, Background=Brushes.Transparent, Foreground=barInk, BorderThickness=new Thickness(0), Padding=new Thickness(0), Margin=new Thickness(0), Width=25 };
+            var button = new Button { Content=glyph, Background=Brushes.Transparent, BorderThickness=new Thickness(0), Padding=new Thickness(0), Margin=new Thickness(0), Width=25 };
+            button.SetResourceReference(Control.ForegroundProperty,"BarInk");
             System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(button,true);
             System.Windows.Automation.AutomationProperties.SetName(button,name);
             button.Click += (_,_)=>action(); DockPanel.SetDock(button,Dock.Right); title.Children.Add(button);
         }
-        title.Children.Add(new TextBlock { Text="设置", Foreground=barInk, VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(11,0,0,0) });
+        var heading = new TextBlock { Text="设置", VerticalAlignment=VerticalAlignment.Center, Margin=new Thickness(11,0,0,0) };
+        heading.SetResourceReference(TextBlock.ForegroundProperty,"BarInk"); title.Children.Add(heading);
         var rail = new StackPanel { Margin=new Thickness(5,4,5,4) };
-        var left = new Border { Width=98, BorderThickness=new Thickness(0,0,1,0), BorderBrush=edge, Child=rail };
+        var left = new Border { Width=98, BorderThickness=new Thickness(0,0,1,0), Child=rail };
+        left.SetResourceReference(Border.BorderBrushProperty,"PreviewEdge");
         DockPanel.SetDock(left,Dock.Left); root.Children.Add(left);
         var right = new DockPanel { Margin=new Thickness(16,10,16,10) }; root.Children.Add(right);
         var footer = new StackPanel { Orientation=Orientation.Horizontal, HorizontalAlignment=HorizontalAlignment.Right };
@@ -819,8 +821,9 @@ public sealed class SettingsDialog : AppDialog
             foreach (var pair in buttons)
             {
                 bool active=pair.Key==id;
-                pair.Value.Foreground=active ? selected : Tone("WindowInk");
-                pair.Value.Background=active ? Tone("CategoryHover") : Brushes.Transparent;
+                pair.Value.SetResourceReference(Control.ForegroundProperty,active ? "SelectedTabInk" : "WindowInk");
+                if(active) pair.Value.SetResourceReference(Control.BackgroundProperty,"CategoryHover");
+                else pair.Value.Background=Brushes.Transparent;
                 pair.Value.FontWeight=active ? FontWeights.SemiBold : FontWeights.Normal;
                 System.Windows.Automation.AutomationProperties.SetItemStatus(pair.Value,active ? "当前页" : "");
             }
@@ -857,6 +860,14 @@ public sealed class SettingsDialog : AppDialog
         var theme=new ComboBox { ItemsSource=Preferences.Themes, SelectedValuePath=nameof(ThemeOption.Id),
             ItemTemplate=(DataTemplate)FindResource("ThemePickerItem"), SelectedValue=Preferences.NormalizeTheme(s.Theme) };
         TextSearch.SetTextPath(theme,nameof(ThemeOption.Name));
+        string originalTheme = Preferences.NormalizeTheme(s.Theme);
+        string CurrentTheme() => Preferences.NormalizeTheme(theme.SelectedValue as string);
+        void ApplyPreview(string id)
+        {
+            if (Owner is MainWindow owner) ThemeResources.ApplyMain(owner,id);
+            ThemeResources.ApplyMain(this,id);
+        }
+        theme.SelectionChanged += (_,_) => ApplyPreview(CurrentTheme());
         var font=new ComboBox { ItemsSource=new double[]{12,13,14,15,16,18,20}, SelectedItem=s.SidebarFontSize };
         Field(ui,"界面主题",theme); Field(ui,"正文与输入字号",font);
         var showSearch = new CheckBox { Content="显示底部搜索框", IsChecked=s.ShowSearchBox, Margin=new Thickness(4,12,4,4) };
@@ -875,8 +886,16 @@ public sealed class SettingsDialog : AppDialog
         attach.Children.Add(Ui.Label("开启吸附后，切到勾选的软件时自动跟随。关闭吸附会保留软件选择。"));
         if (importText!=null || restore!=null)
         {
-            var p=Page("导入数据"); p.Children.Add(Ui.Label("导入 Excel / CSV 文字表格，或从备份恢复话术与附件。恢复前会保留现有资料的备份。"));
-            ActionButton(p,"导入文字表格",importText); ActionButton(p,"从完整备份恢复",restore);
+            var p=Page("导入数据");
+            p.Children.Add(Ui.Label("1 下载话术模板  2 填写标题、正文和一级分类  3 上传表格并确认预览。二级分类可留空。"));
+            if (downloadTemplate != null)
+            {
+                var download = Ui.Button("下载话术模板",downloadTemplate);
+                download.HorizontalAlignment=HorizontalAlignment.Left; p.Children.Add(download);
+            }
+            ActionButton(p,"上传模板并导入",importText);
+            p.Children.Add(Ui.Label("表格仅导入文字。迁移图片和文件请使用完整备份。"));
+            ActionButton(p,"从完整备份恢复",restore);
         }
         if (exportText!=null || backup!=null)
         {
@@ -907,8 +926,10 @@ public sealed class SettingsDialog : AppDialog
         });
         open.HorizontalAlignment=HorizontalAlignment.Left; about.Children.Add(open);
 
-        footer.Children.Add(Ui.Button("取消",Close));
-        footer.Children.Add(Ui.Button("保存设置",()=>{
+        bool allowClose = false;
+        bool prompting = false;
+        bool SaveSettings()
+        {
             try
             {
                 if(!DesktopLink.ParseHotkey(toggle.Text,out var tm,out var tk) || !DesktopLink.ParseHotkey(search.Text,out var sm,out var sk))
@@ -930,10 +951,40 @@ public sealed class SettingsDialog : AppDialog
                     d.Settings.DoubleClickAction=click.SelectedIndex>=0 ? clickValues[click.SelectedIndex] : "preview";
                     d.Settings.ToggleHotkey=toggle.Text; d.Settings.SearchHotkey=search.Text;
                 });
-                DialogResult=true;
+                return true;
             }
-            catch(Exception ex){ Ui.Error(this,ex); }
-        },true));
+            catch(Exception ex){ Ui.Error(this,ex); return false; }
+        }
+        void SaveAndClose()
+        {
+            if(!SaveSettings()) return;
+            allowClose=true;
+            DialogResult=true;
+        }
+        Closing += (_,e) =>
+        {
+            if (allowClose || CurrentTheme()==originalTheme) return;
+            e.Cancel=true;
+            if (prompting) return;
+            prompting=true;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                try
+                {
+                    if (ThemedPrompt.Confirm(this,"主题尚未保存。取消将恢复原主题，保存将保留新主题。","是否保存主题？","保存"))
+                        SaveAndClose();
+                    else
+                    {
+                        ApplyPreview(originalTheme);
+                        allowClose=true;
+                        Close();
+                    }
+                }
+                finally { prompting=false; }
+            }));
+        };
+        footer.Children.Add(Ui.Button("取消",Close));
+        footer.Children.Add(Ui.Button("保存设置",SaveAndClose,true));
         ShowPage(buttons.ContainsKey(initialPage)?initialPage:"常用设置");
     }
 }

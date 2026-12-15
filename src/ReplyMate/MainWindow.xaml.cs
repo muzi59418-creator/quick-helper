@@ -943,6 +943,12 @@ public partial class MainWindow : Window
         if (!ThemedPrompt.Confirm(this, "备份包含 " + data.Entries.Count + " 条资料、" + data.Categories.Count + " 个分类。\n恢复将替换当前资料库，替换前会自动备份现有资料。继续吗？", "恢复备份", "确认恢复")) return;
         store.Restore(zip); RefreshCategories(); Refresh(); Status("恢复完成。恢复前的资料保留在 backups 文件夹。"); RegisterKeys();
     }
+    void DownloadSpeechTemplate()
+    {
+        var dialog = new SaveFileDialog { Filter = "Excel 可打开的 UTF-8 CSV (*.csv)|*.csv", FileName = "话术导入模板.csv" };
+        if (dialog.ShowDialog(this) != true) return;
+        File.WriteAllText(dialog.FileName,CsvTransfer.Template,new System.Text.UTF8Encoding(true));
+    }
     void ImportTextTable()
     {
         var dialog = new OpenFileDialog { Filter = "文字表格 (*.xlsx;*.csv)|*.xlsx;*.csv|Excel 工作簿 (*.xlsx)|*.xlsx|CSV 文字表格 (*.csv)|*.csv" };
@@ -967,7 +973,7 @@ public partial class MainWindow : Window
     void Settings_Click(object sender, RoutedEventArgs e) => OpenSettings();
     void OpenSettings(string initialPage="常用设置")
     {
-        modal = true; try { if (new SettingsDialog(store,()=>Guard(ImportTextTable),()=>Guard(ExportCsv),()=>Guard(Backup),()=>Guard(Restore),initialPage) { Owner = this }.ShowDialog() == true) { ThemeResources.ApplyMain(this, store.Data.Settings.Theme); SyncCategoryRail(); SyncContentTabs(); FontSize = store.Data.Settings.SidebarFontSize; ApplyDockSettings(); UpdateDensity(); UpdateSearchVisibility(); Preview(); Status("设置已保存。"); RegisterKeys(); } } finally { modal = false; }
+        modal = true; try { if (new SettingsDialog(store,()=>Guard(ImportTextTable),()=>Guard(ExportCsv),()=>Guard(Backup),()=>Guard(Restore),initialPage,()=>Guard(DownloadSpeechTemplate)) { Owner = this }.ShowDialog() == true) { ThemeResources.ApplyMain(this, store.Data.Settings.Theme); SyncCategoryRail(); SyncContentTabs(); FontSize = store.Data.Settings.SidebarFontSize; ApplyDockSettings(); UpdateDensity(); UpdateSearchVisibility(); Preview(); Status("设置已保存。"); RegisterKeys(); } } finally { modal = false; }
     }
     void RegisterKeys()
     {
