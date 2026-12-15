@@ -451,6 +451,9 @@ internal sealed partial class WeChatDraftQa
         return QaDoubleClickAllowed();
     }
 
+    public bool QaFirstClickAllowed() =>
+        QaDoubleClickAllowed() || previewTextOnly && StartForegroundPair();
+
     public bool QaDoubleClickAllowed()
     {
         if (append is not {} item) return OriginalGesture();

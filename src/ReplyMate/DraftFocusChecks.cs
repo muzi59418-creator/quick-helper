@@ -203,6 +203,34 @@ internal static class DraftFocusChecks
         Check(!WeChatMixedCaret.HasVisibleCaret(new int[1112*132],1112,132),"未拒绝超限画面");
     }
 
+    internal static void ForegroundAfterSend()
+    {
+        var area=new DesktopLink.Rect{Left=12,Top=5,Right=790,Bottom=942};
+        var moved=area; moved.Top++;
+        var title=new byte[]{12,31,11};
+        nint focus=58;
+        long now=400;
+        var draft=new WeChatDraftQa.ComposerPress(Chat,area,title,now,focus);
+        Check(draft.Confirm(Chat,area,title,now+500,true,false,false,editor:focus)==false,
+            "原输入框的光标闪灭只能等待，不能填入。");
+        Check(draft.Confirm(Chat,area,title,now+630,true,false,true,editor:focus)==true,
+            "发送之后确实重新看到原输入框的光标才可继续双击。");
+        Check(draft.Confirm(Chat,area,title,now+500,false,false,true,true,focus)==null &&
+            draft.Confirm(Chat,area,title,now+500,true,false,true,editor:0)==null &&
+            draft.Confirm(Chat,area,title,now+500,true,false,true,editor:59)==null &&
+            draft.Confirm(Chat,area,title,now+500,true,true,true,editor:focus)==null &&
+            draft.Confirm(Chat,area,new byte[]{12,31,10},now+500,true,false,true,editor:focus)==null &&
+            draft.Confirm(Chat,moved,title,now+500,true,false,true,editor:focus)==null &&
+            draft.Confirm(Chat,area,title,now+851,true,false,true,editor:focus)==null &&
+            draft.Confirm(Chat with {},area,title,now+500,true,false,true,editor:focus)==null,
+            "更换实际控件、会话、窗口、前台、搜索或超时必须失效。");
+        nint sidebar=89;
+        int requests=0,observations=0;
+        Check(!draft.RecheckFromSidebar(sidebar,()=>true,()=>sidebar,_=>{requests++;return true;},
+            ()=>now,()=>{observations++;return true;},_=>Task.CompletedTask).GetAwaiter().GetResult() &&
+            requests==0 && observations==0,"仅靠前台光标的双击预核不得在侧栏请求回窗或读取背景。");
+    }
+
     internal static void InterruptedMixed()
     {
         var parts=new WechatMixedDraft.Part[]{new("前",null),new(null,new byte[]{1}),new("后",null)};

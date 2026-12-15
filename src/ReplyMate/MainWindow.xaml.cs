@@ -716,7 +716,7 @@ public partial class MainWindow : Window
         if (e.ClickCount==1)
         {
             DraftTrace.Mark(row.IsNestedInList ? DraftEvent.FirstNested : DraftEvent.FirstDirect);
-            firstDraftReady=listDraft.QaDoubleClickAllowed();
+            firstDraftReady=listDraft.QaFirstClickAllowed();
             firstDraftEpoch=listDraft.GestureEpoch;
             if (firstDraftReady) listDraft.RowPress(row.Id,e.Timestamp);
         }
@@ -1053,9 +1053,11 @@ public partial class MainWindow : Window
                 { handled = true; return (IntPtr)3; }
             }
         }
-        if (msg == 0x0021 && listDraft?.ProtectMouseActivation() == true &&
+        if (msg == 0x0021 && listDraft is {} draftGuard &&
             (portableWechatText || QaTextButton.IsVisible || ConfirmTrialChat.IsVisible) && WeChatDraftQa.GetCursorPos(out var listCursor))
         {
+            bool protectedBinding=draftGuard.ProtectMouseActivation();
+            if (!protectedBinding && !draftGuard.PreserveForegroundForDraftPair()) return IntPtr.Zero;
             var local = QaTextButton.IsVisible ? QaTextButton.PointFromScreen(new System.Windows.Point(listCursor.X,listCursor.Y)) : default;
             bool qaButton = QaTextButton.IsVisible && local.X >= 0 && local.Y >= 0 && local.X < QaTextButton.ActualWidth && local.Y < QaTextButton.ActualHeight;
             var screen = new System.Windows.Point(listCursor.X,listCursor.Y);
@@ -1064,10 +1066,10 @@ public partial class MainWindow : Window
             var hit = listPoint.X >= 0 && listPoint.Y >= 0 && listPoint.X < gestureList.ActualWidth && listPoint.Y < gestureList.ActualHeight
                 ? gestureList.InputHitTest(listPoint) as DependencyObject : null;
             var item = RoutedRow(gestureList,hit);
-            bool qaRow = item?.Content is SpeechGroupHeader || ProtectCategoryHit(screen) ||
-                GuardedRowText(item?.Content as Entry) != null || TrialAttachment(item?.Content as Entry) != null ||
-                (item?.Content is Entry mixedRow && IsEntryFillZone(hit) && SupportsMixedGesture(mixedRow));
-            if (qaButton || qaRow) { DraftTrace.Mark(DraftEvent.Protected); handled = true; return (IntPtr)3; }
+            if (item?.Content is Entry row && IsEntryFillZone(hit) &&
+                (GuardedRowText(row)!=null || TrialAttachment(row)!=null || SupportsMixedGesture(row)) ||
+                protectedBinding && (qaButton || item?.Content is SpeechGroupHeader || ProtectCategoryHit(screen)))
+            { DraftTrace.Mark(DraftEvent.Protected); handled = true; return (IntPtr)3; }
             DraftTrace.Mark(DraftEvent.UnprotectedHit);
         }
         if (msg == 0x0312 && weChatQa != null && wParam.ToInt32() == WeChatDraftQa.ArmKeyId)

@@ -30,7 +30,8 @@ internal enum DraftEvent
     AppendOutside, AppendPendingUp, AppendUnpairedUp, AppendPairedUp,
     AppendSampleFailed, AppendStationaryOutside, AppendHeldTick, AppendAfterUpTick,
     AppendRoutedTick, AppendSidebarPulse, AppendPanelLost, AppendRowDown, AppendRowUp,
-    AppendAwaitSecond, AppendPairedSecond, AppendUnpairedSecond, AppendPendingExpired
+    AppendAwaitSecond, AppendPairedSecond, AppendUnpairedSecond, AppendPendingExpired,
+    ForegroundPairPending, ForegroundPairLost
 }
 
 internal static class DraftTrace

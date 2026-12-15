@@ -15,8 +15,10 @@ internal interface IListDraftGuard
 {
     long GestureEpoch => 0;
     bool ProtectMouseActivation();
+    bool PreserveForegroundForDraftPair()=>false;
     bool QaListGestureAllowed();
     bool QaDoubleClickAllowed()=>QaListGestureAllowed();
+    bool QaFirstClickAllowed()=>QaDoubleClickAllowed();
     bool QaSecondClickAllowed(string id,int timestamp)=>QaDoubleClickAllowed();
     Task<bool> TryDoubleClick(string text)=>TryFill(text,true);
     void CancelAppend() {}
@@ -48,13 +50,14 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     bool down;
     bool allowed;
     bool foregroundCaretOnly;
+    nint foregroundEvidenceEditor;
     long lastForegroundCaretProbe=-1;
     long lastEditorAt = -1;
     long pendingEditorClickAt = -1;
     readonly bool hasHotkeys;
     readonly bool previewTextOnly;
     readonly Func<IntPtr,bool,TargetWindow?>? boundCandidate;
-    internal sealed record ComposerPress(TargetWindow Owner,DesktopLink.Rect Rect,byte[] Title,long At)
+    internal sealed record ComposerPress(TargetWindow Owner,DesktopLink.Rect Rect,byte[] Title,long At,nint ForegroundEditor=0)
     {
         internal bool Matches(TargetWindow? owner,DesktopLink.Rect rect,byte[]? title,long now) =>
             ReferenceEquals(Owner,owner) && Rect.Equals(rect) && AutoClickIsFresh(At,now) &&
@@ -62,8 +65,9 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
 
         // null = abort, false = only the blink may be retried, true = freshly witnessed.
         internal bool? Confirm(TargetWindow? owner,DesktopLink.Rect rect,byte[]? title,long now,
-            bool sameForeground,bool searchActive,bool caretVisible,bool ownSidebarHandoff=false) =>
+            bool sameForeground,bool searchActive,bool caretVisible,bool ownSidebarHandoff=false,nint editor=0) =>
             searchActive || !Matches(owner,rect,title,now) ? null :
+            ForegroundEditor!=0 && (!sameForeground || editor!=ForegroundEditor) ? null :
             sameForeground ? caretVisible : ownSidebarHandoff ? false : null;
 
         // A matched list gesture may request one return, never a paste. This
@@ -73,7 +77,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             Func<bool?> inspect,Func<int,Task> delay,ReturnGap? gap=null)
         {
             bool Fresh() => sameEpoch() && AutoClickIsFresh(At,clock());
-            if (!await ReturnFromSidebar(sidebar,Owner.Handle,Fresh,foreground,request,delay,gap)) return false;
+            if (ForegroundEditor!=0 || !await ReturnFromSidebar(sidebar,Owner.Handle,Fresh,foreground,request,delay,gap)) return false;
             for (int i=0;i<35 && Fresh() && foreground()==Owner.Handle;i++)
             {
                 var seen=inspect();
@@ -226,7 +230,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         target = null; proof = null; verifiedAt = -1;
         autoPending = awaitingCaret = null;
         activating = null;
-        allowed = false; foregroundCaretOnly=false; lastEditorAt = -1; pendingEditorClickAt = -1;
+        allowed = false; foregroundCaretOnly=false; foregroundEvidenceEditor=0;
+        lastEditorAt = -1; pendingEditorClickAt = -1;
     }
 
     bool TargetMatches() => target != null && proof != null && WeChatQaSamples.VerifiedSessionIsCurrent(verifiedAt, Environment.TickCount64) &&
@@ -242,10 +247,14 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         DraftTrace.Mark(current ? DraftEvent.ProtectEligible : DraftEvent.ProtectIneligible,lastEditorAt);
         return current;
     }
+    // Used only by the native draft-row hit test. Keeping focus on Weixin
+    // after Send has consumed a binding cannot authorize any input.
+    public bool PreserveForegroundForDraftPair() =>
+        ForegroundDraftCandidate(DesktopLink.GetForegroundWindow())!=null;
     // Only the original unconfirmed mouse-down survives our own pre-activation.
     // Never inspect another window's pixels, set allowed or seed lastEditorAt here.
     bool PendingAtSidebar(ComposerPress click) =>
-        previewTextOnly && !enterprise && !allowed && lastEditorAt<0 &&
+        click.ForegroundEditor==0 && previewTextOnly && !enterprise && !allowed && lastEditorAt<0 &&
         ReferenceEquals(click,awaitingCaret) && TargetMatches() &&
         sidebar!=IntPtr.Zero && DesktopLink.IsWindowVisible(sidebar) && !DesktopLink.IsIconic(sidebar) &&
         DesktopLink.GetForegroundWindow()==sidebar && click.Matches(target,rect,proof,Environment.TickCount64);
@@ -407,18 +416,26 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         bool search=frame?.SearchActive!=false;
         active=DesktopLink.GetForegroundWindow();
         bool caret=false;
+        nint editor=0;
         if (!search && active==click.Owner.Handle)
         {
-            caret=Caret();
+            if (click.ForegroundEditor==0) caret=Caret();
+            else
+            {
+                editor=EditorOwner();
+                caret=editor==click.ForegroundEditor && OwnPane(StartingCaretPane()) && Caret();
+                if (editor==click.ForegroundEditor) editor=EditorOwner();
+            }
             active=DesktopLink.GetForegroundWindow();
         }
         if (!TargetMatches()) return null;
         var now=Environment.TickCount64;
         var result=click.Confirm(target,rect,frame?.Title,now,active==click.Owner.Handle,search,caret,
-            active==sidebar && !search && HoldSidebarBlink(click));
+            active==sidebar && !search && HoldSidebarBlink(click),editor);
         if (result==null)
             DraftTrace.Mark(search ? DraftEvent.SearchBlocked : !AutoClickIsFresh(click.At,now)
-                ? DraftEvent.BlinkExpired : DraftEvent.TitleChanged);
+                ? DraftEvent.BlinkExpired : click.ForegroundEditor!=0 && editor!=click.ForegroundEditor
+                    ? DraftEvent.ForegroundPairLost : DraftEvent.TitleChanged);
         return result;
     }
     void ConfirmCaret(ComposerPress click)
@@ -430,12 +447,17 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             if (active==sidebar && HoldSidebarBlink(click)) return;
             DraftTrace.Mark(DraftEvent.BlinkDenied); Disarm(); return;
         }
-        awaitingCaret=null; allowed=true; lastEditorAt=Environment.TickCount64;
+        if (click.ForegroundEditor!=0 && EditorOwner()!=click.ForegroundEditor)
+        { DraftTrace.Mark(DraftEvent.ForegroundPairLost); Disarm(); return; }
+        awaitingCaret=null; allowed=true; foregroundCaretOnly=click.ForegroundEditor!=0;
+        foregroundEvidenceEditor=click.ForegroundEditor; lastEditorAt=Environment.TickCount64;
         DraftTrace.Mark(DraftEvent.Ready,lastEditorAt);
         if (previewTextOnly) FreshComposer?.Invoke(click.Owner);
     }
     void ObserveAwaitingCaret(ComposerPress click)
     {
+        if (click.ForegroundEditor!=0 && Interrupt())
+        { DraftTrace.Mark(DraftEvent.ForegroundPairLost); Disarm(); return; }
         var active=DesktopLink.GetForegroundWindow();
         if (active==IntPtr.Zero && ReferenceEquals(returningForCaret,click) && returnGap.HoldZero()) return;
         if (active!=click.Owner.Handle || !TargetMatches())
@@ -534,7 +556,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         if (!TargetMatches() || (foreground != target!.Handle && foreground != sidebar))
         {
             if (allowed) DraftTrace.Mark(DraftEvent.LostFocus,lastEditorAt);
-            allowed = false; foregroundCaretOnly=false; lastEditorAt = -1; pendingEditorClickAt = -1;
+            allowed = false; foregroundCaretOnly=false; foregroundEvidenceEditor=0;
+            lastEditorAt = -1; pendingEditorClickAt = -1;
         }
         else if (foreground == target.Handle)
         {
@@ -584,7 +607,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
                     // must never renew the previous chat's gesture evidence.
                     // Disarm now; the ordinary foreground path can witness the
                     // new session on a later tick, never reuse a queued row.
-                    if (!Current() || !SameHeader())
+                    if (!Current() || !SameHeader() ||
+                        foregroundEvidenceEditor!=0 && EditorOwner()!=foregroundEvidenceEditor)
                         Disarm();
                     else if (Caret() && Current()) lastEditorAt = now;
                 }
@@ -612,13 +636,54 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     // composer. Observe that foreground caret directly, but reserve this proof
     // for a pair of clicks on a draft row (never the send arrow). Never read
     // or activate a background window to manufacture a witness.
+    TargetWindow? ForegroundDraftCandidate(nint foreground)
+    {
+        if (!previewTextOnly || foreground==0 || foreground==sidebar ||
+            boundCandidate?.Invoke(foreground,false) is not { } candidate ||
+            !Supported(candidate) || candidate.AppName!="微信" || candidate.Handle!=foreground ||
+            !DesktopLink.Alive(candidate) || !DesktopLink.IsWindowVisible(foreground) ||
+            DesktopLink.IsIconic(foreground)) return null;
+        return candidate;
+    }
+    Rectangle StartingCaretPane()=>new(305,590+composerOffset,44,44);
+
+    // A native Send invalidates the old append ticket and may reset the Qt
+    // caret mid-blink. The first actual row press can open a one-shot probe
+    // while Weixin still owns the foreground. No return request, background
+    // capture, queued prior action, or permission without a visible caret.
+    bool StartForegroundPair()
+    {
+        var now=Environment.TickCount64;
+        var foreground=DesktopLink.GetForegroundWindow();
+        if (autoPending!=null || activating!=null || awaitingCaret!=null || returnGap.Active ||
+            mixedWatch!=null || Interrupt() || ForegroundDraftCandidate(foreground) is not { } candidate ||
+            !WeChatAttachmentTrial.ClientVersionMatches(candidate.ProcessId,false) ||
+            DesktopLink.GetDpiForWindow(foreground)!=96 ||
+            !DesktopLink.GetWindowRect(foreground,out var box) ||
+            ResolvePersonalComposerOffset(foreground,box,true) is not int offset ||
+            DesktopLink.GetForegroundWindow()!=foreground) return false;
+        Disarm();
+        enterprise=false; rect=box; origin=new Point {X=box.Left,Y=box.Top}; composerOffset=offset;
+        var header=CaptureHeader();
+        if (header==null || header.SearchActive) return false;
+        target=candidate; proof=header.Title; verifiedAt=now;
+        var editor=EditorOwner();
+        if (editor==0 || !OwnPane(StartingCaretPane()) || EditorOwner()!=editor ||
+            !AutoClickIsFresh(now,Environment.TickCount64) || !SameHeader() || !Current())
+        { Disarm(); return false; }
+        awaitingCaret=new(candidate,box,header.Title,now,editor);
+        GestureBlock=null;
+        DraftTrace.Mark(DraftEvent.ForegroundPairPending);
+        // The timer / the paired draft action must acquire a fresh visible
+        // caret from this exact foreground editor. First press cannot paste.
+        return true;
+    }
+
     void ObserveForegroundCaret(nint foreground,long now)
     {
-        if (foreground==0 || foreground==sidebar || autoPending!=null || activating!=null ||
+        if (autoPending!=null || activating!=null ||
             awaitingCaret!=null || returnGap.Active || now-lastForegroundCaretProbe<90 ||
-            boundCandidate?.Invoke(foreground,false) is not { } candidate ||
-            candidate.AppName!="微信" || candidate.Handle!=foreground ||
-            !DesktopLink.GetWindowRect(foreground,out _))
+            ForegroundDraftCandidate(foreground) is not { } candidate)
             return;
         lastForegroundCaretProbe=now;
         if (!Arm(candidate,true))
@@ -626,10 +691,12 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             DraftTrace.Mark(DraftEvent.ForegroundCaretNotArmed);
             return;
         }
-        if (EditorOwner()==0 || !OwnPane(new(305,590+composerOffset,44,44)) ||
-            !Caret() || !SameTitle() || !Current())
+        var editor=EditorOwner();
+        if (editor==0 || !OwnPane(StartingCaretPane()) ||
+            !Caret() || !SameHeader() || !Current() || EditorOwner()!=editor)
         { DraftTrace.Mark(DraftEvent.ForegroundCaretPaneDenied); Disarm(); return; }
         foregroundCaretOnly=true;
+        foregroundEvidenceEditor=editor;
         DraftTrace.Mark(DraftEvent.ForegroundCaretReady,lastEditorAt);
     }
 
@@ -778,10 +845,12 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         bool Block(string cause) { ClipboardBlock = cause; return false; }
         var bound = target;
         var consent = proof;
+        var expectedEditor=awaitingCaret?.ForegroundEditor ?? foregroundEvidenceEditor;
         bool SameBinding() => bound != null && consent != null && ReferenceEquals(bound, target)
             && ReferenceEquals(consent, proof) && TargetMatches();
         bool Granted()=>previous==null ? allowed : AppendCurrent(previous);
-        bool Visible()=>previous==null ? Caret() : AppendVisible(previous);
+        bool SameEditor()=>expectedEditor==0 || EditorOwner()==expectedEditor && OwnPane(StartingCaretPane());
+        bool Visible()=>previous==null ? SameEditor() && Caret() : AppendVisible(previous);
         bool rechecking=fromListGesture && awaitingCaret!=null;
         if (rechecking && awaitingCaret is { } click)
         {
@@ -846,6 +915,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         {
             if (!SameBinding()) { DraftTrace.Mark(DraftEvent.RecheckBinding); return false; }
             if (!Current()) { DraftTrace.Mark(DraftEvent.RecheckForeground); return false; }
+            if (!SameEditor()) { DraftTrace.Mark(DraftEvent.RecheckInputOwner); return false; }
             if (previewTextOnly && !enterprise)
             {
                 if (!SameHeader()) return false;
