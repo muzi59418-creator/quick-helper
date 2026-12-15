@@ -143,7 +143,7 @@ internal sealed class PreviewClipboard : IDisposable
         PasteCore(lease => PermitImageSnapshot(lease,bus) &&
             (png==null ? text!=null && lease.PrepareText(text) :
                 lease.PreparePayload(bus.Register("PNG"), (byte[])png.Clone())),
-            bus,safe,caret,interrupted,paste,delay,clock);
+            bus,safe,caret,interrupted,paste,delay,clock, recheckBlinkWhileStaged:true);
 
     bool StillOurs => staged != 0 && bus.Owner == bus.Window && bus.Sequence == staged;
 
@@ -236,7 +236,7 @@ internal sealed class PreviewClipboard : IDisposable
         await PasteCore(lease=>lease.PrepareText(text),bus,safe,caret,interrupted,paste,delay,clock);
 
     static async Task<string?> PasteCore(Func<PreviewClipboard,bool> prepare, IDraftClipboard bus, Func<bool> safe, Func<bool> caret,
-        Func<bool> interrupted, Action paste, Func<int,Task> delay, Func<long> clock)
+        Func<bool> interrupted, Action paste, Func<int,Task> delay, Func<long> clock, bool recheckBlinkWhileStaged=false)
     {
         nint window = bus.Window;
         if (window == 0 || Interlocked.CompareExchange(ref active, window, 0) != 0) return Busy;
@@ -260,10 +260,23 @@ internal sealed class PreviewClipboard : IDisposable
                 if (i == 13) return "未看到微信消息输入框光标";
                 await delay(45);
             }
-            issue = lease.Stage(before, owner, Ready);
+            issue = lease.Stage(before, owner, recheckBlinkWhileStaged ? Current : Ready);
             if (issue == null)
             {
-                if (!Ready() || !lease.StillOurs) issue = Cancel;
+                bool visible=false;
+                if (recheckBlinkWhileStaged)
+                {
+                    // An insertion point can blink off between the first
+                    // witness and the clipboard swap. Wait on the same staged
+                    // packet and deadline; a focus change or new clipboard
+                    // owner still stops immediately, with no dispatch.
+                    for(int i=0;i<14 && Current() && lease.StillOurs;i++)
+                    {
+                        if(caret()){visible=true;break;}
+                        await delay(45);
+                    }
+                }
+                if (!(recheckBlinkWhileStaged ? visible && Current() : Ready()) || !lease.StillOurs) issue = Cancel;
                 else
                 {
                     dispatched = true;

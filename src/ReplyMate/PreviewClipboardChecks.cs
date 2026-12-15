@@ -16,7 +16,7 @@ internal static class PreviewClipboardChecks
     static void Check(bool value) { if (!value) throw new Exception("草稿剪贴板保护未通过"); }
     static byte[] U(string s) => Encoding.Unicode.GetBytes(s + "\0");
     static readonly string[] Names = { "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory",
-        "CanUploadToCloudClipboard", "HTML Format", "Rich Text Format", "UniformResourceLocatorW", "UniformResourceLocator" };
+        "CanUploadToCloudClipboard", "HTML Format", "Rich Text Format", "UniformResourceLocatorW", "UniformResourceLocator", "PNG" };
 
     sealed class Fake : IDraftClipboard
     {
@@ -127,6 +127,18 @@ internal static class PreviewClipboardChecks
             var empty = new Fake { Owner = 0 };
             empty.Values.Clear();
             Check(empty.Run() == null && empty.Pasted == 1 && empty.Values.Count == 0);
+        });
+        test("微信图文续写：剪贴板换好后可等待光标重现，始终保留会话及剪贴板检查", () => {
+            foreach(bool loseFocus in new[] {false,true})
+            {
+                var f=new Fake(false);
+                var snapshot=f.Snapshot();
+                var result=PreviewClipboard.PasteMixedPart(Sample,null,f,()=>f.InFocus,
+                    ()=>f.Clears==0 || f.Time>=90,()=>false,()=>f.Pasted++,
+                    ms=> {Check(!f.Locked); f.Time+=ms; if(loseFocus) f.InFocus=false; return Task.CompletedTask;},
+                    ()=>f.Time).GetAwaiter().GetResult();
+                Check(f.Same(snapshot) && !f.Locked && f.Pasted==(loseFocus ? 0 : 1) && (result==null)==!loseFocus);
+            }
         });
         test("微信整段草稿：未知、文件、GDI、无效编码及超限数据绝不覆盖", () => {
             foreach (uint format in new uint[] { 2, 8, 15, 0x200, 0xc111 })
