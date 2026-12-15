@@ -13,7 +13,7 @@ namespace ReplyMate;
 // publish one UTF-16 packet; it may never emit an Enter key or retry a paste.
 internal sealed class PreviewClipboard : IDisposable
 {
-    internal const string Unsupported = "当前剪贴板格式无法完整还原，已保留。请先复制一段纯文字";
+    internal const string Unsupported = "当前剪贴板格式无法完整还原，已保留；此多行或特殊字符话术未填入";
     internal const string RestoreIssue = "未能完整还原原剪贴板，请核对剪贴板和微信草稿";
     internal const string ChangedAfterPaste = "剪贴板已更新，已保留新内容，请核对微信草稿";
     const string Changed = "剪贴板已变化，已保留新内容";

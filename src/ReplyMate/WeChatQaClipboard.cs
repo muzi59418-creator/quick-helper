@@ -19,11 +19,18 @@ internal static class WeChatQaClipboard
     {
         if (!WeChatQaSamples.CanUsePreviewText(text)) return Task.FromResult<string?>("话术文字格式不支持自动填入");
         if (CanTypePreviewLine(text))
-            return WriteAndPaste(() => Clipboard.SetText(text), stillSafe, hasCaret, text, usedDirectInput,accepted,abandon);
+            return TypeWithoutClipboard(text, stillSafe, hasCaret, usedDirectInput, accepted);
         // Never type separators as keys. Esc, Enter or held modifiers cancel before dispatch.
         return PreviewClipboard.Paste(text, new WinDraftClipboard(sidebar), stillSafe, hasCaret,
             () => ModifierHeld() || DesktopLink.KeyDown(0x1b) || DesktopLink.KeyDown(0x0d),
             () => { DesktopLink.PasteQaText(); accepted?.Invoke(); }, Task.Delay, () => Environment.TickCount64);
+    }
+
+    static async Task<string?> TypeWithoutClipboard(string text, Func<bool> safe, Func<bool> caret, Action direct, Action? accepted)
+    {
+        var issue = await TypeWithRichClipboard(text, safe, caret, ModifierHeld, DesktopLink.TypePreviewLine, Task.Delay);
+        if (issue == null) { direct(); accepted?.Invoke(); }
+        return issue;
     }
 
     internal static bool Unconfirmed(string? issue) => issue is PartialInput or UnknownInput or

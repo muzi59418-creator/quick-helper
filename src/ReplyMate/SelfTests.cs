@@ -876,7 +876,7 @@ public static class SelfTests
         Test("单击箭头：合成文件传输助手及身份／空草稿／附件变更阻断",()=>DockInteractionChecks.SelfArrow(root));
         Test("话术左箭头：独立点击区域、完整正文、仅发送所点行一次", () => QuickSendChecks.Arrow(root));
         Test("话术左箭头：列表和搜索悬停区分不可用与本地直发，不穿透、不误发", () => QuickSendChecks.Affordance(root));
-        Test("微信草稿箭头：直属、二级、搜索单次填入，跨行、失焦、状态变化均阻断",()=>QuickSendChecks.WeChatDraftArrow(root));
+        Test("微信左箭头：未经实测的目标不发送，也不冒充填入入口",()=>QuickSendChecks.WeChatDraftArrow(root));
         Test("话术左箭头：禁用、失焦、失效、附件、已有草稿及内容变化均拦截", QuickSendChecks.Guards);
         Test("直接发送：不吞尾部空行，不接收空内容；普通填入零发送", () => {
             var f = new DeliveryFixture { Replacement="测试回复\n" };

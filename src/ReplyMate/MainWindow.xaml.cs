@@ -413,8 +413,7 @@ public partial class MainWindow : Window
             {
                 // Some clients may send rich clipboard data immediately. A caret
                 // proves text focus, not that attachments will remain unsent.
-                await CopyPart(part);
-                Status(RecordCompletedUse(store, entryId, "附件已复制，未写入会话、未发送。"));
+                Status("当前聊天窗口尚不支持安全填入附件。未改剪贴板、未填入、未发送。可手动拖入附件。");
                 return;
             }
             if (DraftCompatibility.For(destination.AppName, input != null, send) == DraftRoute.CopyOnly)
@@ -889,11 +888,6 @@ public partial class MainWindow : Window
         {
             var fill = new MenuItem { Header = mixed ? "分段操作" : "填入聊天框（不发送）" };
             fill.Click += async (_,_) => { RememberCurrentSearch(); await FillFromList(); }; menu.Items.Add(fill);
-        }
-        else if (ExternalArrow && DraftArrow(entry).Text != null)
-        {
-            menu.Items.Add(new TextBlock { Text="单击左箭头或双击正文，仅填入微信草稿", IsHitTestVisible=false,
-                Margin=new Thickness(9,5,9,5), FontSize=12, Foreground=ThemeResources.BrushFor(this,"MutedInk") });
         }
         if (target != null && DesktopLink.CanDirectSend(target))
         {

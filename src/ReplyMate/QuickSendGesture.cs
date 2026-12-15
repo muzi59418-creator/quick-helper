@@ -159,35 +159,17 @@ public partial class MainWindow
 
     bool ExternalArrow => target != null && DesktopLink.LocalChat(target) == null;
 
-    // Only static capabilities on hover. In particular, never consume focus
-    // evidence here. Use exactly the same pure-text gate as the double click.
-    (string? Text, string Hint) DraftArrow(Entry? row)
-    {
-        if (!portableWechatText || target?.AppName != "微信" || !WeChatDraftQa.Supported(target) || listDraft == null)
-            return (null, "当前窗口不支持左箭头填入。请复制内容并手动核对。");
-        if (!DockOptions.Enabled(store.Data.Settings,target))
-            return (null, "请开启微信吸附并点击微信输入框。");
-        if (store.Data.Settings.DoubleClickAction != "fill")
-            return (null, "请在常用设置中将双击话术设为“填入聊天框（不发送）”。");
-        if (row == null || row.DeletedAt != null || !store.Data.Entries.Contains(row))
-            return (null, "当前话术不可用。");
-        if (composer != null) return (null, "当前输入框请使用双击填入，并手动核对。");
-        if (GuardedRowText(row) is not string text) return (null, "左箭头仅支持纯文字，请分段处理图文和附件。");
-        return (text, "先点微信输入框，再单击左箭头填入草稿，不发送。");
-    }
-
     // Leave a separate hit area even when unavailable: no fall-through to the row.
     void RefreshQuickSendArrow(Border arrow)
     {
         var row = arrow.DataContext as Entry;
         bool external = ExternalArrow;
-        var draft = external ? DraftArrow(row) : default;
-        var (available, hint) = external ? (draft.Text != null, draft.Hint) : quickSend.ArrowHint(row);
+        var (available, hint) = quickSend.ArrowHint(row);
         arrow.Cursor = available ? Cursors.Hand : Cursors.No;
         arrow.Opacity = available ? 1 : 0.5;
         arrow.ToolTip = hint;
         AutomationProperties.SetName(arrow, external
-            ? (available ? "填入微信草稿，不发送" : "填入不可用")
+            ? "直发不可用"
             : (available ? "直发到本地测试会话" : "直发不可用"));
         AutomationProperties.SetHelpText(arrow, hint);
     }
@@ -214,17 +196,7 @@ public partial class MainWindow
         var arrow = (Border)e.OriginalSource;
         RefreshQuickSendArrow(arrow);
         var row = RoutedRow(ActiveEntryList,arrow)?.Content as Entry;
-        if (ExternalArrow)
-        {
-            if (e.ClickCount != 1) return;
-            var (text,hint) = DraftArrow(row);
-            if (text == null || row == null || target == null || listDraft == null)
-            { Status(hint + " 未填入、未发送。"); return; }
-            if (!listDraft.QaListGestureAllowed())
-            { Status("请先点击微信消息输入框，再单击左箭头。未填入、未发送。"); return; }
-            quickSend.BeginDraft(arrow,row,text,target,listDraft);
-            return;
-        }
+
         var issue = quickSend.Begin(arrow,row,e.ClickCount);
         if (issue != null) Status(issue);
     }
@@ -237,15 +209,7 @@ public partial class MainWindow
         if (!QuickSendAllowed() || !ReferenceEquals(sender,ActiveEntryList)) { quickSend.Cancel(); return; }
         var arrow = e.OriginalSource;
         var row = RoutedRow(ActiveEntryList,arrow as DependencyObject)?.Content as Entry;
-        if (quickSend.HasDraft || ExternalArrow)
-        {
-            if (!quickSend.HasDraft) { quickSend.Cancel(); return; }
-            if (quickSend.TakeDraft(arrow,row,DraftArrow(row).Text,target,listDraft) is not string text)
-            { Status("话术或输入框状态已变化，请重新点击微信输入框。未填入、未发送。"); return; }
-            ClearActionNotice();
-            await QaFill(text,fromListGesture:true);
-            return;
-        }
+
         busy = true;
         try
         {

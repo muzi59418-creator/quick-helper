@@ -210,8 +210,8 @@ internal static class QuickSendChecks
                 var row=(ListBoxItem)window.ActiveEntryList.ItemContainerGenerator.ContainerFromItem(entry);
                 var arrow=Walk(row).OfType<Border>().Single(b=>b.Name=="QuickSendArrow");
                 arrow.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,1) { RoutedEvent=Mouse.MouseEnterEvent });
-                Require(arrow.Cursor==Cursors.Hand && arrow.ToolTip is string tip && tip.Contains("填入草稿，不发送")
-                    && AutomationProperties.GetName(arrow)=="填入微信草稿，不发送","微信箭头未明确只填草稿。");
+                Require(arrow.Cursor==Cursors.No && arrow.ToolTip is string tip && tip.Contains("不支持")
+                    && AutomationProperties.GetName(arrow)=="直发不可用","未验收的微信箭头必须明确不可发送。");
                 return arrow;
             }
             void Point(Border arrow, RoutedEvent evt, int count=1)
@@ -231,31 +231,20 @@ internal static class QuickSendChecks
             Require(window.SendButton.Visibility==Visibility.Collapsed &&
                 !window.EntryList.ContextMenu.Items.OfType<MenuItem>().Any(i=>i.Header?.ToString()?.Contains("发送")==true),
                 "微信菜单不应提供直接发送。");
-            Down(one);
-            Require(guard.Inputs.Count==0,"按下时已写入。");
-            Up(one); Up(one); Down(one,2); Up(one);
-            Require(guard.Inputs.SequenceEqual(new[]{direct.PlainText}) && guard.Checks==2 &&
-                window.NoticeText.Text.Contains("未发送"),"单击未填入准确的一条直属话术或有重复。");
-            window.EntryList.SelectedItem=direct;
-            Down(two); Up(two);
-            Require(guard.Inputs.SequenceEqual(new[]{direct.PlainText,nested.PlainText}) &&
-                ReferenceEquals(window.EntryList.SelectedItem,direct),"子组箭头串行或更改了选中行。");
-            Down(one); Up(two);
-            Down(one); guard.Focus=false; Up(one);
-            Down(one); guard.Focus=true; Up(one);
-            Down(two); guard.GestureEpoch++; Up(two);
-            Down(two); prefs.AttachWeChat=false; Up(two); prefs.AttachWeChat=true;
-            Down(one); prefs.DoubleClickAction="copy"; Up(one); prefs.DoubleClickAction="fill";
-            Down(one); direct.Parts.Add(new(){Kind="image",Name="样例.png"}); Up(one);
-            Down(one); Up(one); direct.Parts.RemoveAt(direct.Parts.Count-1);
-            Down(two); two.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,1){RoutedEvent=Mouse.MouseLeaveEvent}); Up(two);
-            Require(guard.Inputs.Count==2,"跨行、失焦、凭据变化、附件、取消或设置变化时仍写入。");
-            Down(one);
+            Down(one); Up(one); Up(one); Down(one,2); Up(one);
+            Down(two); Up(two); Down(one); Up(two);
             window.SearchBox.Text=nested.Title;
             var hit=Arrow(nested);
-            Up(hit); Down(hit); Up(hit);
-            Require(guard.Inputs.SequenceEqual(new[]{direct.PlainText,nested.PlainText,nested.PlainText})
-                && direct.UsedAt==null && nested.UsedAt==null,"搜索箭头误用旧行、重复处理或记成已发送。");
+            Down(hit); Up(hit);
+            window.SearchBox.Text="";
+            var file = store.SaveEntry(new Entry { CategoryId=parent.Id, Title="附件测试",
+                Parts=new() { new(){Kind="file", Name="不存在的测试资料.pdf", Asset="missing.pdf"} } },Array.Empty<Category>(),null);
+            window.ShowSavedEntry(file.Id);
+            window.FillFromList().GetAwaiter().GetResult();
+            Require(window.NoticeText.Text.Contains("未改剪贴板") && file.UsedAt==null,
+                "未验收的文件草稿不能复制、尝试打开文件或计为已使用。");
+            Require(guard.Inputs.Count==0 && guard.Checks==0 && direct.UsedAt==null && nested.UsedAt==null,
+                "未验收微信左箭头不能退化为填入，也不能发送。");
         }
         finally { window.Close(); Application.Current.ShutdownMode=shutdown; }
     }
