@@ -52,14 +52,14 @@ public static class LayoutChecks
             var tabs = rail.Children.OfType<ToggleButton>().ToArray();
             var top = store.Data.Categories.First(c => c.ParentId == null);
             var tab = tabs.Single(t => Equals(t.Tag, top.Id));
-            if (tabs.Length > 11 || tabs[0].IsChecked != true)
+            if (tabs.Length > 10 || tabs.Any(t => Equals(t.Tag,"all")) || tabs[0].IsChecked != true || !Equals(picker.SelectedValue, top.Id))
                 throw new InvalidOperationException("快捷分类初始状态不正确。");
             tab.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             if (!Equals(picker.SelectedValue, top.Id) || tab.IsChecked != true ||
                 entries.Items.Count != store.Query(top.Id, "all", "").Count())
                 throw new InvalidOperationException("快捷分类与筛选结果没有同步。");
             picker.SelectedValue = "all";
-            if (tab.IsChecked != false || tabs[0].IsChecked != true)
+            if (tabs.Any(t => t.IsChecked == true))
                 throw new InvalidOperationException("下拉筛选没有同步到快捷分类。");
         }
         finally { window.Close(); Application.Current.ShutdownMode = shutdown; }
@@ -281,6 +281,7 @@ public static class LayoutChecks
         {
             if (selected)
             {
+                ((ComboBox)window.FindName("CategoryFilter")).SelectedValue = "all";
                 ((ListBox)window.FindName("EntryList")).SelectedIndex = 0;
                 window.SetPreviewVisible(true);
             }

@@ -845,7 +845,7 @@ public static class SelfTests
             fixture.Change(data => {
                 data.Entries.Clear();
                 for (int i = 0; i < count; i++)
-                    data.Entries.Add(new Entry { Id = "test-" + i, Title = "大列表样本 " + i, Order = i, CategoryId = data.Categories[i % 4].Id,
+                    data.Entries.Add(new Entry { Id = "test-" + i, Title = "大列表样本 " + i, Order = i, CategoryId = data.Categories[0].Id,
                         Parts = new() { new ContentPart { Text = i == count - 1 ? text + unique : text } } });
             });
             LayoutChecks.CheckLargeEntryList(fixture, count, unique, "test-" + (count - 1));

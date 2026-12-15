@@ -91,8 +91,10 @@ internal static class QuickSendChecks
             gesture.Begin(arrow,entry,2);
             ClickPart(Mouse.PreviewMouseUpEvent);
             window.EntryList.SelectedIndex = 1;
+            var fillZone = Walk(row).OfType<Border>().Single(b => b.Name == "EntryFillZone");
+            Require(MainWindow.IsEntryFillZone(fillZone) && !MainWindow.IsEntryFillZone(arrow) && !MainWindow.IsEntryFillZone(row), "Unexpected fill hit zone");
             window.EntryList.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,2,MouseButton.Left) {
-                RoutedEvent = Control.MouseDoubleClickEvent, Source = row
+                RoutedEvent = Control.MouseDoubleClickEvent, Source = fillZone
             });
             Require(history.Items.Count == 1 && window.TargetBar.Visibility == Visibility.Visible,
                 "重复抬起或双击触发了第二次发送，或普通双击未路由到填入。");

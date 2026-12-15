@@ -81,6 +81,8 @@ internal static class SidebarChecks
             w.SearchResultsCard.ActualWidth>280 && w.SearchResultsCard.ActualHeight>300 &&
             w.SearchResultsCard.TranslatePoint(new Point(0,w.SearchResultsCard.ActualHeight),w.RootLayout).Y <=
                 w.BottomSearch.TranslatePoint(new Point(0,0),w.RootLayout).Y, "搜索覆盖层改变原列表、遮住输入框或布局错误。");
+        var combined = new Entry { Parts = new() { new() { Text = "甲" }, new() { Kind = "image" }, new() { Kind = "file" }, new() { Text = "乙" }, new() { Kind = "image" } } };
+        Require(combined.SearchSummary=="【图】 【本地文件】 甲 乙", "Markers must precede the preview without repeated types");
         Require(((Entry)results.Items[3]).SearchSummary=="【图】" &&
             ((Entry)results.Items[4]).SearchSummary=="【本地文件】" &&
             ((Entry)results.Items[3]).SearchGlyph!=((Entry)results.Items[4]).SearchGlyph, "附件类型或摘要标识错误。");

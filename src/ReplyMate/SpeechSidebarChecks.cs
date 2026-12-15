@@ -66,7 +66,7 @@ internal static class SpeechSidebarChecks
     });
 
     internal static void GroupNavigation(string root) => WithFixture(Path.Combine(root,"b8-groups"), (w,store) => {
-        var total = w.EntryList.Items.Count;
+        var total = store.Data.Entries.Count;
         w.CreateSpeechGroup("  新组  ");
         var group = store.Data.Groups.Single(g=>g.Name == "新组");
         Check(w.EntryList.Items.Count == 0 && w.EmptyState.Text.Contains("分类"),"新分组错误显示本机资料。");
