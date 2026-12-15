@@ -11,7 +11,7 @@ internal sealed partial class WeChatDraftQa
     static int? ResolvePersonalComposerOffset(nint hwnd,DesktopLink.Rect bounds,bool preview)
     {
         if (PersonalComposerOffset(bounds.Width,bounds.Height,preview) is int known) return known;
-        if (!preview || bounds.Width is <650 or >WeChatComposerLayout.MaxFrameWidth || bounds.Height is <680 or >1300 ||
+        if (!preview || bounds.Width is <WeChatComposerLayout.MinFrameWidth or >WeChatComposerLayout.MaxFrameWidth || bounds.Height is <680 or >1300 ||
             DesktopLink.GetForegroundWindow()!=hwnd || DesktopLink.GetDpiForWindow(hwnd)!=96)
             return null;
         const int left=349,width=92;
@@ -40,7 +40,7 @@ internal sealed partial class WeChatDraftQa
 
 internal static class WeChatComposerLayout
 {
-    internal const int MaxFrameWidth=1450;
+    internal const int MinFrameWidth=650,MaxFrameWidth=1450;
     // A flat neutral horizontal stroke separating two light fields. Treat
     // ambiguity as unknown; text, photos and theme decorations do not count.
     internal static int? UniqueEditorBorder(int width,int height,Func<int,int,int> pixel)

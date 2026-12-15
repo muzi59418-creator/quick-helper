@@ -909,6 +909,7 @@ public static class SelfTests
         Test("微信首次点击：仅按住原输入框至微信激活才重取凭证，原始时限不延长",()=>DraftFocusChecks.Activation(true));
         Test("微信首次点击：松开、遮挡、拖动、换窗、重绑、过期均拒绝",()=>DraftFocusChecks.Activation(false));
         Test("微信连续双击：只接受空白起点、唯一末尾光标及原草稿轮廓",DraftAppendChecks.Surface);
+        Test("微信连续双击：窄窗和宽窗使用完整输入带，最右侧有文字时仍阻断",DraftAppendChecks.ResizedBand);
         Test("微信连续双击：两次采样间短按仅匹配同一行松开时间，不延长草稿时限",DraftAppendChecks.FastRowRelease);
         Test("微信连续双击：绑定、过期、焦点、选区、搜索、标题、异常和重复操作阻断",DraftAppendChecks.Guards);
         Test("微信连续双击：WPF 直属和二级分别接续，其他操作、单击、跨行不续填",()=>DraftAppendChecks.Rows(root));

@@ -15,7 +15,7 @@ namespace ReplyMate;
 internal sealed record WeChatDraftHeader(bool SearchActive,byte[] Title)
 {
     internal const int X=119,Y=33,SearchWidth=235,Height=58,TitleX=311,TitleY=45,
-        TitleHeight=28,Toolbar=160,MinTitle=650-TitleX-Toolbar,
+        TitleHeight=28,Toolbar=160,MinTitle=WeChatComposerLayout.MinFrameWidth-TitleX-Toolbar,
         MaxTitle=WeChatComposerLayout.MaxFrameWidth-TitleX-Toolbar;
     internal static int TitleWidth(int frameWidth) => Math.Clamp(frameWidth-TitleX-Toolbar,MinTitle,MaxTitle);
     internal static int Width(int frameWidth) => TitleX-X+TitleWidth(frameWidth);

@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
@@ -11,6 +12,18 @@ namespace ReplyMate;
 // authorization: no text, clipboard, coordinates outside the editor or saved pixels.
 internal sealed record DraftSurface(int X,int Y,int Height,byte[] Ink,bool Blank)
 {
+    // The first caret is measured in [305,349). The band starts at most
+    // two pixels before it. Keep the original right and bottom exclusions;
+    // never truncate a wide draft, as that could hide ink after the caret.
+    const int FirstX=305, LastX=FirstX+44-1-2, RightInset=24;
+    const int MinBand=WeChatComposerLayout.MinFrameWidth-LastX-RightInset,
+        MaxBand=WeChatComposerLayout.MaxFrameWidth-FirstX-RightInset;
+    internal static Rectangle? Band(int width,int height,int left,int top)
+    {
+        if (width is <WeChatComposerLayout.MinFrameWidth or >WeChatComposerLayout.MaxFrameWidth ||
+            height is <680 or >1300 || left is <FirstX or >LastX || top<height-352 || top>height-176) return null;
+        return new Rectangle(left,top,width-left-RightInset,Math.Min(114,height-top-106));
+    }
     internal bool Same(DraftSurface? other) => other!=null && X==other.X && Y==other.Y &&
         Height==other.Height && Blank==other.Blank && CryptographicOperations.FixedTimeEquals(Ink,other.Ink);
 
@@ -21,20 +34,21 @@ internal sealed record DraftSurface(int X,int Y,int Height,byte[] Ink,bool Blank
     {
         blinking=false;
         int w=image.Width,h=image.Height;
-        if (w<12 || h<12 || w>510 || h>160) return null;
-        var rgba=new int[w*h];
+        if (w is <MinBand or >MaxBand || h is <70 or >114) return null;
+        int count=w*h;
+        var rgba=ArrayPool<int>.Shared.Rent(count);
         try
         {
             var bits=image.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
             try
             {
                 if (bits.Stride!=4*w) return null;
-                Marshal.Copy(bits.Scan0,rgba,0,rgba.Length);
+                Marshal.Copy(bits.Scan0,rgba,0,count);
             }
             finally { image.UnlockBits(bits); }
             int left=w,right=-1,top=h,bottom=-1,green=0;
             int last=-1;
-            for(int i=0;i<rgba.Length;i++)
+            for(int i=0;i<count;i++)
             {
                 int c=rgba[i], r=(byte)(c>>16), g=(byte)(c>>8), b=(byte)c;
                 if (g-r>38 && g-b>23)
@@ -68,9 +82,9 @@ internal sealed record DraftSurface(int X,int Y,int Height,byte[] Ink,bool Blank
                 }
                 if (tail<0 || tail>=left || left-tail>18) return null;
             }
-            return new(left,top,height,SHA256.HashData(MemoryMarshal.AsBytes(rgba.AsSpan())),last<0);
+            return new(left,top,height,SHA256.HashData(MemoryMarshal.AsBytes(rgba.AsSpan(0,count))),last<0);
         }
-        finally { Array.Clear(rgba); }
+        finally { ArrayPool<int>.Shared.Return(rgba,clearArray:true); }
     }
 }
 
@@ -320,8 +334,8 @@ internal sealed partial class WeChatDraftQa
         },(-1,-1));
         if (start.Item1<0) { DraftTrace.Mark(DraftEvent.AppendAnchor); return; }
         int left=305+Math.Max(0,start.Item1-2), top=y+Math.Max(0,start.Item2-2);
-        var area=new Rectangle(left,top,rect.Width-left-24,Math.Min(114,rect.Height-top-106));
-        if (area.Width<360 || area.Height<70 || Pane(area) is not {Blank:true} blank ||
+        if (DraftSurface.Band(rect.Width,rect.Height,left,top) is not Rectangle area ||
+            Pane(area) is not {Blank:true} blank ||
             blank.X>2 || blank.Y>2 || EditorOwner()!=focus)
         { DraftTrace.Mark(DraftEvent.AppendNotEmpty); return; }
         seed(blank,area,focus);

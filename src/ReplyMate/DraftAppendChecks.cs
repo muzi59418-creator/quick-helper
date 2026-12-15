@@ -20,9 +20,9 @@ internal static class DraftAppendChecks
     static readonly byte[] Title={1,7,4};
     static void Check(bool ok) { if(!ok) throw new InvalidOperationException("合成续填检查失败"); }
 
-    static DraftSurface? Picture(string kind)
+    static DraftSurface? Picture(string kind,int width=430,int height=106)
     {
-        using var picture=new G.Bitmap(430,106);
+        using var picture=new G.Bitmap(width,height);
         using var brush=new G.SolidBrush(G.Color.FromArgb(6,193,96));
         using (var g=G.Graphics.FromImage(picture))
         {
@@ -32,6 +32,7 @@ internal static class DraftAppendChecks
                 for (int x=4;x<180;x+=8) g.FillRectangle(G.Brushes.Black,x,7,5,9);
                 if (kind=="edit") g.FillRectangle(G.Brushes.Gray,14,5,5,3);
                 if (kind=="tail") g.FillRectangle(G.Brushes.Black,207,7,5,9);
+                if (kind=="farTail") g.FillRectangle(G.Brushes.Black,width-8,7,5,9);
                 if (kind=="selected") g.FillRectangle(G.Brushes.SkyBlue,24,2,95,19);
                 if (kind=="two") g.FillRectangle(brush,26,2,2,19);
             }
@@ -58,6 +59,25 @@ internal static class DraftAppendChecks
         Check(!item.Witness(blank,220));
         item=New(); item.Accepted(100);
         Check(!item.Witness(first,951));
+    }
+    internal static void ResizedBand()
+    {
+        foreach (int width in new[]{650,778,792,806,960,1120,1450})
+        foreach (int left in new[]{305,320,346})
+        {
+            var area=DraftSurface.Band(width,944,left,700)!.Value;
+            Check(area.Left==left && area.Right==width-24 && area.Top==700 && area.Height==114);
+            int w=area.Width,h=area.Height;
+            Check(Picture("empty",w,h)?.Blank==true &&
+                Picture("first",w,h)?.Same(Picture("first",w,h))==true &&
+                Picture("farTail",w,h)==null && Picture("selected",w,h)==null);
+        }
+        Check(DraftSurface.Band(650,680,346,504) is {Width:280,Height:70} &&
+            DraftSurface.Band(1450,1300,305,1070) is {Width:1121,Height:114} &&
+            DraftSurface.Band(649,944,320,700)==null && DraftSurface.Band(1451,944,320,700)==null &&
+            DraftSurface.Band(792,944,320,500)==null && DraftSurface.Band(792,944,320,769)==null &&
+            DraftSurface.Band(792,944,347,700)==null && DraftSurface.Band(792,944,304,700)==null &&
+            Picture("first",279,70)==null && Picture("first",1122,114)==null);
     }
     internal static void Guards()
     {
