@@ -227,6 +227,37 @@ internal static class PreviewClipboardChecks
                 else Check(result == PreviewClipboard.RestoreIssue && f.Pasted == 0 && f.Clears == 1);
             }
         });
+        test("微信纯图与图文：慢速检查后仍能填入，超时、切聊或剪贴板变化不重试", () => {
+            foreach (bool image in new[]{true,false})
+            foreach (string scenario in new[]{"stable","blink","expired","interrupted","changed","switched","moved","noCaret"})
+            {
+                var f=new Fake(false);
+                var original=f.Snapshot();
+                f.AfterClose=()=> {
+                    if(f.Opens!=2) return;
+                    f.Time=906; // Observed delay from preflight to publication.
+                    if (scenario=="changed") f.ExternalCopy(false);
+                    if (scenario=="interrupted") f.Stop=true;
+                    if (scenario=="switched") f.InFocus=false;
+                };
+                bool Anchor()
+                {
+                    if(f.Clears==0) return true;
+                    if(scenario=="expired") f.Time=1601;
+                    if(scenario=="moved") f.InFocus=false;
+                    return scenario!="noCaret" && (scenario!="blink" || f.Time>=1430);
+                }
+                var issue=PreviewClipboard.PasteMixedPart(image ? null : Sample,image ? new byte[]{1,2,3} : null,f,
+                    ()=>f.InFocus,Anchor,()=>f.Stop,()=>{
+                        Check(f.Time<=1600 && f.InFocus && !f.Stop && !f.Locked);
+                        f.Pasted++;
+                    },ms=>{ Check(!f.Locked); f.Time+=ms; return Task.CompletedTask; },()=>f.Time).GetAwaiter().GetResult();
+                bool positive=scenario is "stable" or "blink";
+                Check((issue==null)==positive && f.Pasted==(positive ? 1 : 0) && !f.Locked &&
+                    (scenario=="changed" ? f.Clears==1 && f.Values[13].SequenceEqual(U("new")) :
+                        f.Clears==2 && f.Same(original)));
+            }
+        });
         test("微信整段草稿：派发结果不明不重试，恢复占用和失败均有明确结果", () => {
             foreach (var reason in new[] { "partial", "focus", "transient", "busy", "broken" })
             {

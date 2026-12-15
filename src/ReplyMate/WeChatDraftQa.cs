@@ -521,12 +521,23 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             }
             else
             {
-                if (SearchActive())
+                if (previewTextOnly && allowed)
+                {
+                    // A keyboard switch or click between timer ticks does not
+                    // replace the top-level Weixin HWND. A new chat's caret
+                    // must never renew the previous chat's gesture evidence.
+                    // Disarm now; the ordinary foreground path can witness the
+                    // new session on a later tick, never reuse a queued row.
+                    if (!Current() || !SameHeader())
+                        Disarm();
+                    else if (Caret() && Current()) lastEditorAt = now;
+                }
+                else if (SearchActive())
                 {
                     if (allowed) DraftTrace.Mark(DraftEvent.SearchBlocked,lastEditorAt);
                     allowed = false; lastEditorAt = -1;
                 }
-                if (allowed && Caret()) lastEditorAt = now;
+                else if (allowed && Caret()) lastEditorAt = now;
             }
         }
         else
@@ -592,11 +603,18 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             return Task.FromResult(false);
         return TryFillCore(async (safe,caret)=>
         {
-            var plan=await Task.Run(prepare);
             var editor=EditorOwner();
             if(editor==0) return "无法核对微信输入框，未填入";
-            return await WechatMixedDraft.Fill(plan,sidebar,()=>stillThisGesture() && safe() && EditorOwner()==editor,
-                caret,()=>MixedContinuationCaret(editor));
+            var plan=await Task.Run(prepare);
+            bool ThisEditor()
+            {
+                if (!stillThisGesture()) { DraftTrace.Mark(DraftEvent.RecheckCurrentRow); return false; }
+                if (!safe()) return false;
+                if (EditorOwner()==editor) return true;
+                DraftTrace.Mark(DraftEvent.RecheckInputOwner);
+                return false;
+            }
+            return await WechatMixedDraft.Fill(plan,sidebar,ThisEditor,caret,()=>MixedContinuationCaret(editor));
         },true);
     }
 
@@ -755,8 +773,15 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         {
             if (!SameBinding()) { DraftTrace.Mark(DraftEvent.RecheckBinding); return false; }
             if (!Current()) { DraftTrace.Mark(DraftEvent.RecheckForeground); return false; }
-            if (SearchActive()) { DraftTrace.Mark(DraftEvent.RecheckSearch); return false; }
-            if (!SameTitle()) { DraftTrace.Mark(DraftEvent.RecheckTitle); return false; }
+            if (previewTextOnly && !enterprise)
+            {
+                if (!SameHeader()) return false;
+            }
+            else
+            {
+                if (SearchActive()) { DraftTrace.Mark(DraftEvent.RecheckSearch); return false; }
+                if (!SameTitle()) { DraftTrace.Mark(DraftEvent.RecheckTitle); return false; }
+            }
             if (!Current()) { DraftTrace.Mark(DraftEvent.RecheckForeground); return false; }
             return true;
         }
@@ -771,7 +796,12 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             if (SearchActive()) { DraftTrace.Mark(DraftEvent.FillSearch); return Block("请退出搜索并点击消息输入框"); }
             if (Visible())
             {
-                if (!SameTitle()) { DraftTrace.Mark(DraftEvent.FillTitleChanged); return Block("会话标题已变化，请重新确认"); }
+                if (!SameTitle())
+                {
+                    DraftTrace.Mark(DraftEvent.FillTitleChanged);
+                    if (previewTextOnly && ReferenceEquals(consent,proof)) Disarm();
+                    return Block("会话标题已变化，请重新确认");
+                }
                 if (!Current()) { DraftTrace.Mark(DraftEvent.FillForegroundLost); return Block("会话或焦点已变化，请重新确认"); }
                 if (SearchActive()) { DraftTrace.Mark(DraftEvent.FillSearch); return Block("会话或焦点已变化，请重新确认"); }
                 // The caret can blink off between two observations. Only this
@@ -797,7 +827,19 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         return read != null && proof != null && CryptographicOperations.FixedTimeEquals(read,proof);
     }
 
-    byte[]? CaptureTitle() => Capture(enterprise ? 422 : 311, enterprise ? 26 : 45, 128, 28, b => {
+    bool SameHeader()
+    {
+        var frame=Capture(WeChatDraftHeader.X,WeChatDraftHeader.Y,WeChatDraftHeader.Width,
+            WeChatDraftHeader.Height,WeChatDraftHeader.Read,null);
+        DraftEvent? failure=frame==null ? DraftEvent.RecheckTitle : frame.Failure(proof);
+        if (failure==null) return true;
+        DraftTrace.Mark(failure.Value);
+        return false;
+    }
+
+    byte[]? CaptureTitle() => !enterprise ? Capture(WeChatDraftHeader.TitleX,WeChatDraftHeader.TitleY,
+        WeChatDraftHeader.TitleWidth,WeChatDraftHeader.TitleHeight,WeChatDraftHeader.TitleOnly,null)
+        : Capture(422,26,128,28, b => {
         using var output = new MemoryStream();
         b.Save(output, System.Drawing.Imaging.ImageFormat.Bmp);
         return SHA256.HashData(output.ToArray());
@@ -817,12 +859,9 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             WeChatQaSamples.WeComComposerCaret(info.CaretRect.Left, info.CaretRect.Top, info.CaretRect.Width, info.CaretRect.Height) ? 1 : 0;
     }
 
-    bool SearchActive() => enterprise ? (target != null && !IsWeComEditor(target.Handle,target.ProcessId)) : Capture(119,33,235,58, b => {
-        for (var y=0;y<b.Height;y++) { int count=0; for (var x=0;x<b.Width;x++)
-            { var c=b.GetPixel(x,y); if(c.G-c.R>25 && c.G-c.B>6) count++; }
-            if(count>=132)return true; }
-        return false;
-    },true);
+    bool SearchActive() => enterprise ? (target != null && !IsWeComEditor(target.Handle,target.ProcessId))
+        : Capture(WeChatDraftHeader.X,WeChatDraftHeader.Y,WeChatDraftHeader.SearchWidth,
+            WeChatDraftHeader.Height,WeChatDraftHeader.SearchOnly,true);
     bool Caret() => enterprise ? (target != null && IsWeComEditor(target.Handle,target.ProcessId)) : Capture(305,590+composerOffset,44,44,b => {
         for(int x=0;x<b.Width;x++) { int run=0; for(int y=0;y<b.Height;y++)
             { var c=b.GetPixel(x,y); if(c.G-c.R>38 && c.G-c.B>23) { if(++run>=12)return true; } else run=0; }}

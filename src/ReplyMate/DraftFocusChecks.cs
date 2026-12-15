@@ -121,6 +121,55 @@ internal static class DraftFocusChecks
               "过期、切窗、变位、变更标题、搜索或失焦后不应保留授权。");
     }
 
+    internal static void ChangedChat()
+    {
+        using var frame=new System.Drawing.Bitmap(WeChatDraftHeader.Width,WeChatDraftHeader.Height);
+        var title=new System.Drawing.Rectangle(WeChatDraftHeader.TitleX-WeChatDraftHeader.X,
+            WeChatDraftHeader.TitleY-WeChatDraftHeader.Y,WeChatDraftHeader.TitleWidth,WeChatDraftHeader.TitleHeight);
+        var search=new System.Drawing.Rectangle(0,0,WeChatDraftHeader.SearchWidth,WeChatDraftHeader.Height);
+        byte[]? Standalone()
+        {
+            using var image=frame.Clone(title,frame.PixelFormat);
+            return WeChatDraftHeader.TitleOnly(image);
+        }
+        byte[] first=Standalone()!;
+        Check(WeChatDraftHeader.Read(frame)!.Failure(first)==null,"同一会话标题读取不一致");
+        // Changing either end of the title must revoke the old witness,
+        // including when switching back to the first conversation.
+        foreach (int x in new[]{title.Left,title.Right-1})
+        {
+            frame.SetPixel(x,title.Top,System.Drawing.Color.Black);
+            var second=Standalone()!;
+            var snapshot=WeChatDraftHeader.Read(frame)!;
+            Check(snapshot.Failure(first)==DraftEvent.RecheckTitle && snapshot.Failure(second)==null &&
+                snapshot.Failure(null)==DraftEvent.RecheckTitle,"切到新会话后沿用了旧标题");
+            frame.SetPixel(x,title.Top,System.Drawing.Color.FromArgb(0));
+            var after=WeChatDraftHeader.Read(frame)!;
+            Check(after.Failure(second)==DraftEvent.RecheckTitle && after.Failure(first)==null,"切回未拒绝过期凭据");
+        }
+        for(int x=0;x<131;x++) frame.SetPixel(x,0,System.Drawing.Color.Green);
+        Check(WeChatDraftHeader.Read(frame)!.Failure(first)==null,"搜索阈值下误判");
+        frame.SetPixel(131,0,System.Drawing.Color.Green);
+        using var band=frame.Clone(search,frame.PixelFormat);
+        Check(WeChatDraftHeader.Read(frame)!.Failure(first)==DraftEvent.RecheckSearch &&
+            WeChatDraftHeader.SearchOnly(band) && WeChatDraftHeader.Read(band)==null &&
+            WeChatDraftHeader.SearchOnly(frame),"活动搜索或不明窗口未被阻断");
+    }
+
+    internal static void ResizedCaret()
+    {
+        foreach(int frame in new[]{650,792,806,960,1120,1450})
+        {
+            int width=frame-339;
+            var pixels=Enumerable.Repeat(unchecked((int)0xfff5f5f5),width*132).ToArray();
+            for(int y=8;y<36;y++) pixels[y*width+width-14]=unchecked((int)0xff07c160);
+            Check(WeChatMixedCaret.HasVisibleCaret(pixels,width,132),"宽度调整时无法继续");
+            for(int y=8;y<36;y++) pixels[y*width+40]=unchecked((int)0xff07c160);
+            Check(!WeChatMixedCaret.HasVisibleCaret(pixels,width,132),"多个光标未拒绝");
+        }
+        Check(!WeChatMixedCaret.HasVisibleCaret(new int[1112*132],1112,132),"未拒绝超限画面");
+    }
+
     internal static void SidebarBlink(bool positive)
     {
         var panel=(IntPtr)11;

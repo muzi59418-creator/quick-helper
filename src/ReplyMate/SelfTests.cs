@@ -1091,6 +1091,8 @@ public static class SelfTests
             Assert(!WeChatQaSamples.CanUsePreviewText("提示\u202e反向"));
             Assert(!WeChatQaSamples.CanUsePreviewText("测试\u0000正文"));
         });
+        Test("微信 A→B→A：搜索或会话标题变化立即撤销旧证据",DraftFocusChecks.ChangedChat);
+        Test("微信图文：已测框与变宽编辑区的末端光标可识别，多个光标不输入",DraftFocusChecks.ResizedCaret);
         Test("微信回窗：系统受理后空前台、78ms 调度延迟及重复采样不误拒",()=>DraftFocusChecks.TransientZero(true));
         Test("微信回窗：200ms 总截止不补轮询，切窗、被拒、过期不放行",()=>DraftFocusChecks.TransientZero(false));
         Test("微信侧栏只请求一次返回，等待异步前台切换", () => {

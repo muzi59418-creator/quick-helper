@@ -247,8 +247,29 @@ internal sealed class PreviewClipboard : IDisposable
         {
             long start = clock();
             long budget=recheckBlinkWhileStaged ? 1600 : 850;
-            bool Current() => !interrupted() && safe() && !interrupted() && clock()-start>=0 && clock()-start<=budget;
-            bool Ready() => Current() && caret() && Current();
+            bool Current()
+            {
+                if (interrupted()) { DraftTrace.Mark(DraftEvent.ClipboardInterrupted); return false; }
+                if (!safe()) { DraftTrace.Mark(DraftEvent.ClipboardSessionLost); return false; }
+                if (interrupted()) { DraftTrace.Mark(DraftEvent.ClipboardInterrupted); return false; }
+                var elapsed=clock()-start;
+                if (elapsed>=0 && elapsed<=budget) return true;
+                DraftTrace.Mark(DraftEvent.ClipboardBudgetExceeded);
+                return false;
+            }
+            bool Ready()
+            {
+                if (!Current()) return false;
+                if (caret()) return Current();
+                DraftTrace.Mark(DraftEvent.ClipboardCaretMissing);
+                return false;
+            }
+            bool SamePacket()
+            {
+                if (lease.StillOurs) return true;
+                DraftTrace.Mark(DraftEvent.ClipboardStagedChanged);
+                return false;
+            }
             if (!Current()) { DraftTrace.Mark(DraftEvent.ClipboardPreflightLost); return Cancel; }
             if (!prepare(lease)) return "无法安全准备这段文字，已保留剪贴板";
             uint before = bus.Sequence;
@@ -259,7 +280,7 @@ internal sealed class PreviewClipboard : IDisposable
                 if (!Current()) { DraftTrace.Mark(DraftEvent.ClipboardPreflightLost); return Cancel; }
                 if (bus.Sequence != before || bus.Owner != owner) { DraftTrace.Mark(DraftEvent.ClipboardOwnerChanged); return Cancel; }
                 if (caret()) break;
-                if (i == 13) return "未看到微信消息输入框光标";
+                if (i == 13) { DraftTrace.Mark(DraftEvent.ClipboardCaretMissing); return "未看到微信消息输入框光标"; }
                 await delay(45);
             }
             issue = lease.Stage(before, owner, recheckBlinkWhileStaged ? Current : Ready);
@@ -273,13 +294,14 @@ internal sealed class PreviewClipboard : IDisposable
                     // witness and the clipboard swap. Wait on the same staged
                     // packet and deadline; a focus change or new clipboard
                     // owner still stops immediately, with no dispatch.
-                    for(int i=0;i<14 && Current() && lease.StillOurs;i++)
+                    for(int i=0;i<14 && Current() && SamePacket();i++)
                     {
                         if(caret()){visible=true;break;}
+                        if(i==13) { DraftTrace.Mark(DraftEvent.ClipboardCaretMissing); break; }
                         await delay(45);
                     }
                 }
-                if (!(recheckBlinkWhileStaged ? visible && Current() : Ready()) || !lease.StillOurs)
+                if (!(recheckBlinkWhileStaged ? visible && Current() : Ready()) || !SamePacket())
                 { DraftTrace.Mark(DraftEvent.ClipboardDispatchDenied); issue = Cancel; }
                 else
                 {

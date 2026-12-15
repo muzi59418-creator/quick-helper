@@ -11,10 +11,10 @@ internal sealed partial class WeChatDraftQa
     // increase its height beyond the narrow starting caret witness box.
     bool MixedContinuationCaret(nint editor)
     {
-        if (editor==0 || EditorOwner()!=editor || !SameTitle() || SearchActive()) return false;
+        if (editor==0 || EditorOwner()!=editor || !SameHeader()) return false;
         int y=590+composerOffset;
         var area=new Rectangle(310,y,rect.Width-339,Math.Min(176,rect.Height-y-65));
-        return area.Width is >=300 and <=466 && area.Height>=64 && OwnPane(area) &&
+        return area.Width is >=300 and <=WeChatMixedCaret.MaxBand && area.Height>=64 && OwnPane(area) &&
             Capture(area.X,area.Y,area.Width,area.Height,WeChatMixedCaret.HasVisibleCaret,false) &&
             Current() && EditorOwner()==editor;
     }
@@ -22,10 +22,12 @@ internal sealed partial class WeChatDraftQa
 
 internal static class WeChatMixedCaret
 {
+    // The verified control, not the old 805px window, bounds continuations.
+    internal const int MaxBand=WeChatComposerLayout.MaxFrameWidth-339;
     internal static bool HasVisibleCaret(Bitmap image)
     {
         int width=image.Width,height=image.Height;
-        if(width is <32 or >466 || height is <32 or >176) return false;
+        if(width is <32 or >MaxBand || height is <32 or >176) return false;
         var pixels=new int[width*height];
         try
         {
@@ -53,7 +55,7 @@ internal static class WeChatMixedCaret
     }
     internal static bool HasVisibleCaret(int[] pixels,int width,int height)
     {
-        if(width is <32 or >466 || height is <32 or >176 || pixels.Length!=width*height) return false;
+        if(width is <32 or >MaxBand || height is <32 or >176 || pixels.Length!=width*height) return false;
         int runs=0;
         bool Edge(int x,int y)
         {

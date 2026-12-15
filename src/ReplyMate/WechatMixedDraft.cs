@@ -58,7 +58,13 @@ internal static class WechatMixedDraft
         bool Interrupted()=>DesktopLink.KeyDown(1) || DesktopLink.KeyDown(2) || DesktopLink.KeyDown(0x10) || DesktopLink.KeyDown(0x11) ||
             DesktopLink.KeyDown(0x12) || DesktopLink.KeyDown(0x5b) || DesktopLink.KeyDown(0x5c) ||
             DesktopLink.KeyDown(0x1b) || DesktopLink.KeyDown(0x0d);
-        bool Current()=>Environment.TickCount64-start is >=0 and <=6000 && !Interrupted() && safe();
+        bool InBudget()
+        {
+            if (Environment.TickCount64-start is >=0 and <=6000) return true;
+            DraftTrace.Mark(DraftEvent.RecheckGroupDeadline);
+            return false;
+        }
+        bool Current()=>InBudget() && !Interrupted() && safe() && InBudget() && !Interrupted();
         // WPF dispatches the double-click on the second down, which may still
         // be held for a short moment. Do not interpret that intended release
         // as another click and do not stage clipboard data while it is held.
