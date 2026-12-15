@@ -85,8 +85,8 @@ public partial class MainWindow : Window
             PreviewMouseWheel+=(_,_)=>listDraft?.CancelAppend();
             PreviewMouseUp+=(_,e)=>{
                 if (e.ChangedButton==MouseButton.Left &&
-                    RoutedRow(ActiveEntryList,e.OriginalSource as DependencyObject)?.Content is Entry)
-                    listDraft?.RowRelease();
+                    RoutedRow(ActiveEntryList,e.OriginalSource as DependencyObject)?.Content is Entry row)
+                    listDraft?.RowRelease(row.Id,e.Timestamp);
                 else listDraft?.CancelAppend();
             };
             PreviewMouseDown+=(_,e)=>{
@@ -718,6 +718,7 @@ public partial class MainWindow : Window
             DraftTrace.Mark(row.IsNestedInList ? DraftEvent.FirstNested : DraftEvent.FirstDirect);
             firstDraftReady=listDraft.QaDoubleClickAllowed();
             firstDraftEpoch=listDraft.GestureEpoch;
+            if (firstDraftReady) listDraft.RowPress(row.Id);
         }
         if (!qaGesture.Observe(row.Id,e.ClickCount))
         {

@@ -79,6 +79,33 @@ internal static class DraftAppendChecks
             Check(item.Claim()==(issue==null) && !item.Claim());
         }
     }
+    internal static void FastRowRelease()
+    {
+        DraftAppend Seed()
+        {
+            var item=new DraftAppend(Chat,Box,Title,6,(nint)9,new G.Rectangle(312,690,430,106),Picture("empty")!,66703);
+            item.Accepted(66703);
+            item.Complete(null);
+            Check(item.Witness(Picture("first"),67328) && item.Ready);
+            return item;
+        }
+        var valid=Seed();
+        Check(!valid.HoldUp(70891,70891) && valid.RowDown("a") && !valid.Ready);
+        Check(!valid.RowDown("a") && valid.HoldUp(70891,70891) && !valid.HoldUp(70892,70892));
+        Check(!valid.Claim() && valid.RowUp("a",70891,70904) && valid.Ready && !valid.PendingUp);
+        Check(valid.Valid(Chat,Box,Title,6,71016) && valid.Claim() && !valid.Claim() &&
+            valid.Witness(Picture("first"),71117) && !valid.Valid(Chat,Box,Title,6,71704));
+        foreach (var scenario in new[]{"other","key","late","before"})
+        {
+            var item=Seed();
+            Check(item.RowDown("a") && item.HoldUp(70891,70891));
+            Check(!item.RowUp(scenario=="other"?"b":"a",scenario=="key"?70890:70891,
+                scenario=="late"?70992:scenario=="before"?70890:70904) && !item.Ready && !item.Claim());
+        }
+        var wrap=Seed();
+        Check(wrap.RowDown("a") && wrap.HoldUp(uint.MaxValue,70891) &&
+            wrap.RowUp("a",-1,70900) && wrap.Ready);
+    }
     sealed class Synthetic : IListDraftGuard
     {
         internal readonly List<string> Writes=new();
@@ -91,6 +118,14 @@ internal static class DraftAppendChecks
         public string AppLabel=>"微信";
         public bool UsedDirectInput=>false;
         public void CancelAppend()=>Ticket?.Revoke();
+        public void RowPress(string id)
+        {
+            if (Ticket!=null) Check(Ticket.RowDown(id) && Ticket.HoldUp(101,610) && !Ticket.Ready);
+        }
+        public void RowRelease(string id,int timestamp)
+        {
+            if (Ticket!=null) Check(Ticket.RowUp(id,timestamp,618));
+        }
         public Task<bool> TryFill(string text,bool fromListGesture)=>throw new InvalidOperationException("错误的路由");
         public Task<bool> TryDoubleClick(string text)
         {

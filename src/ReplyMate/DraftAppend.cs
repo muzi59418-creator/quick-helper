@@ -84,7 +84,38 @@ internal sealed class DraftAppend(TargetWindow owner,DesktopLink.Rect bounds,byt
     internal long Inserted {get;private set;}=-1;
     internal DraftSurface? Result { get; private set; }
     bool completed,claimed,revoked;
-    internal bool Ready=>completed && !claimed && !revoked && Result!=null;
+    internal bool Ready=>completed && !claimed && !revoked && Result!=null && heldRow==null;
+    // WPF can receive the first down and queue its up entirely between two
+    // timer samples. A changed input tick with no pointer motion in that gap
+    // is ambiguous, not proof of a keyboard edit or proof of a valid release.
+    // Suspend this ticket until a real same-row up matches that exact tick.
+    string? heldRow;
+    uint? pendingUp;
+    long pendingSince;
+    internal bool RowDown(string id)
+    {
+        if (!Ready || string.IsNullOrEmpty(id)) return false;
+        heldRow=id;
+        return true;
+    }
+    internal bool PendingUp => pendingUp.HasValue;
+    internal bool WithinUpDeadline(long time) => !PendingUp || time>=pendingSince && time-pendingSince<=100;
+    internal bool HoldUp(uint tick,long time)
+    {
+        if (heldRow==null || PendingUp || claimed || revoked) return false;
+        pendingUp=tick;
+        pendingSince=time;
+        return true;
+    }
+    internal bool RowUp(string id,int timestamp,long time)
+    {
+        if (heldRow==null) return !PendingUp;
+        if (heldRow!=id || !WithinUpDeadline(time) || pendingUp is uint tick && unchecked((uint)timestamp)!=tick)
+        { Revoke(); return false; }
+        heldRow=null;
+        pendingUp=null;
+        return true;
+    }
     internal bool Valid(TargetWindow? bound,DesktopLink.Rect box,byte[]? session,long currentEpoch,long time)=>
         !revoked && ReferenceEquals(bound,owner) && owner.AppName=="微信" && epoch==currentEpoch &&
         session!=null && CryptographicOperations.FixedTimeEquals(title,session) && bounds.Equals(box) &&
@@ -128,17 +159,28 @@ internal sealed partial class WeChatDraftQa
     [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput input);
     uint inputAt;
     Point cursorAt;
-    bool InputUnchanged(bool panelEvent)
+    bool InputUnchanged(bool panelEvent) => InputUnchanged(panelEvent,out _);
+    bool InputUnchanged(bool panelEvent,out uint? changed)
     {
+        changed=null;
         var input=new LastInput{ Size=(uint)Marshal.SizeOf<LastInput>() };
         if (!GetLastInputInfo(ref input) || !GetCursorPos(out var cursor)) return false;
         bool ok=panelEvent || input.Tick==inputAt || cursor.X!=cursorAt.X || cursor.Y!=cursorAt.Y;
+        if (!ok) changed=input.Tick;
         inputAt=input.Tick; cursorAt=cursor;
         return ok;
     }
-    public void RowRelease()
+    public void RowPress(string id)
     {
-        if (append!=null && !InputUnchanged(true)) CancelAppend();
+        if (append is {} item && !item.RowDown(id)) CancelAppend();
+    }
+    public void RowRelease(string id,int timestamp)
+    {
+        if (append is not {} item) return;
+        bool pending=item.PendingUp;
+        if (!item.RowUp(id,timestamp,Environment.TickCount64) || !InputUnchanged(true))
+        { DraftTrace.Mark(DraftEvent.AppendUnpairedUp); CancelAppend(); }
+        else if (pending) DraftTrace.Mark(DraftEvent.AppendPairedUp);
     }
 
 
@@ -261,17 +303,24 @@ internal sealed partial class WeChatDraftQa
     void ObserveAppend(bool pressed,IntPtr foreground,long now)
     {
         if (append is not {} item) return;
-        bool panelEdge=pressed!=down && GetCursorPos(out var pt) &&
+        bool onPanel=GetCursorPos(out var pt) &&
             DesktopLink.GetWindowRect(sidebar,out var box) && pt.X>=box.Left && pt.Y>=box.Top &&
             pt.X<box.Right && pt.Y<box.Bottom;
-        if (!AppendCurrent(item))
+        if (!AppendCurrent(item) || !item.WithinUpDeadline(now))
         { DraftTrace.Mark(DraftEvent.AppendExpired); CancelAppend(); return; }
-        if (pressed && !down && !panelEdge || !InputUnchanged(panelEdge))
-        { DraftTrace.Mark(DraftEvent.AppendInput); CancelAppend(); return; }
+        if (pressed && !down && (!onPanel || item.PendingUp))
+        { DraftTrace.Mark(DraftEvent.AppendOutside); CancelAppend(); return; }
+        if (!InputUnchanged(pressed!=down && onPanel,out var changed))
+        {
+            if (pressed || !onPanel || changed is not uint tick || !item.HoldUp(tick,now))
+            { DraftTrace.Mark(DraftEvent.AppendInput); CancelAppend(); return; }
+            DraftTrace.Mark(DraftEvent.AppendPendingUp);
+        }
         if (foreground==sidebar && item.Result!=null &&
             WeChatQaSamples.CanReturnToBoundEditor(true,item.LastVisible,now)) return;
         if (foreground!=target?.Handle || !item.Focused(EditorOwner()))
         { DraftTrace.Mark(DraftEvent.AppendLost); CancelAppend(); return; }
+        if (item.PendingUp) return;
         // Inspect the newly inserted result while the clipboard is settling.
         // After the first witness, monitor only its thin caret, not the full pane.
         if (now-item.Inserted<50 || now-item.LastCheck<(item.Result==null ? 100 : 160)) return;
