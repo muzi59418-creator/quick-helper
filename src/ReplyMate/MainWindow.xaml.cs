@@ -1065,7 +1065,8 @@ public partial class MainWindow : Window
                 ? gestureList.InputHitTest(listPoint) as DependencyObject : null;
             var item = RoutedRow(gestureList,hit);
             bool qaRow = item?.Content is SpeechGroupHeader || ProtectCategoryHit(screen) ||
-                GuardedRowText(item?.Content as Entry) != null || TrialAttachment(item?.Content as Entry) != null;
+                GuardedRowText(item?.Content as Entry) != null || TrialAttachment(item?.Content as Entry) != null ||
+                (item?.Content is Entry mixedRow && IsEntryFillZone(hit) && SupportsMixedGesture(mixedRow));
             if (qaButton || qaRow) { DraftTrace.Mark(DraftEvent.Protected); handled = true; return (IntPtr)3; }
             DraftTrace.Mark(DraftEvent.UnprotectedHit);
         }
