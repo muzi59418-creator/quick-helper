@@ -111,9 +111,20 @@ internal static class DraftAppendChecks
             !held.HoldPanelPulse(true,true,70892) && !held.Ready && !held.PanelCurrent(false) &&
             held.RowUp("a",70928,70928) && !held.PanelCurrent(false) && held.PanelCurrent(true) &&
             held.Claim() && held.PanelCurrent(false));
-        var after=Seed();
-        Check(after.RowDown("a",70875,70875,true) && after.RowUp("a",70889,70889) &&
-            after.HoldPanelPulse(true,false,70891) && !after.PanelCurrent(false) && !after.RowDown("b",71105,71105,true));
+        var pt=new G.Point(120,280);
+        foreach (string scenario in new[]{"paired","move","other","switch","late","key","stale"})
+        {
+            var after=Seed();
+            Check(after.RowDown("a",70875,70875,true) && after.RowUp("a",70890,70890) &&
+                !after.HoldPanelPulse(true,false,70891) && !after.HoldSecond(false,71000,pt,71000) &&
+                after.HoldSecond(true,71000,pt,71000) && !after.Ready && !after.Claim() &&
+                !after.HoldSecond(true,71001,pt,71001) && !after.PanelCurrent(false) &&
+                !after.RowDown("b",71001,71001,true));
+            bool paired=after.PairSecond(scenario!="switch",scenario=="other"?"b":"a",
+                scenario=="key"?71065:scenario=="stale"?70999:71015,
+                scenario=="move"?new(121,280):pt,scenario=="late"?71065:71015);
+            Check(paired==(scenario=="paired") && after.Ready==paired && after.Claim()==paired);
+        }
         var direct=Seed();
         Check(direct.RowDown("a",70875,70875,false) && !direct.HoldPanelPulse(true,true,70891) &&
             direct.MatchRowTick(70875,70891) && !direct.MatchRowTick(70875,70892) &&
@@ -140,7 +151,14 @@ internal static class DraftAppendChecks
         }
         public void RowRelease(string id,int timestamp)
         {
-            if (Ticket!=null) Check(Ticket.RowUp(id,timestamp,618));
+            if (Ticket is not {Held:true} ticket) return;
+            Check(ticket.RowUp(id,timestamp,618) && ticket.HoldSecond(true,100,new(20,20),725));
+        }
+        public bool QaSecondClickAllowed(string id,int timestamp)
+        {
+            if (Ticket is {AwaitingSecond:true} ticket &&
+                !ticket.PairSecond(true,id,timestamp,new(20,20),740)) return false;
+            return QaDoubleClickAllowed();
         }
         public Task<bool> TryFill(string text,bool fromListGesture)=>throw new InvalidOperationException("错误的路由");
         public Task<bool> TryDoubleClick(string text)

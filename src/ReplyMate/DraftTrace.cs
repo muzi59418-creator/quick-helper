@@ -29,7 +29,8 @@ internal enum DraftEvent
     RecheckInputOwner, RecheckCurrentRow, RecheckGroupDeadline, BlinkHandoff,
     AppendOutside, AppendPendingUp, AppendUnpairedUp, AppendPairedUp,
     AppendSampleFailed, AppendStationaryOutside, AppendHeldTick, AppendAfterUpTick,
-    AppendRoutedTick, AppendSidebarPulse, AppendPanelLost, AppendRowDown, AppendRowUp
+    AppendRoutedTick, AppendSidebarPulse, AppendPanelLost, AppendRowDown, AppendRowUp,
+    AppendAwaitSecond, AppendPairedSecond, AppendUnpairedSecond, AppendPendingExpired
 }
 
 internal static class DraftTrace

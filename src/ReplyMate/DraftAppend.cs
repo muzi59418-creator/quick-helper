@@ -84,12 +84,12 @@ internal sealed class DraftAppend(TargetWindow owner,DesktopLink.Rect bounds,byt
     internal long Inserted {get;private set;}=-1;
     internal DraftSurface? Result { get; private set; }
     bool completed,claimed,revoked;
-    internal bool Ready=>completed && !claimed && !revoked && Result!=null && heldRow==null;
+    internal bool Ready=>completed && !claimed && !revoked && Result!=null && heldRow==null && !AwaitingSecond;
     // WPF can receive the first down and queue its up entirely between two
     // timer samples. A changed input tick with no pointer motion in that gap
     // is ambiguous, not proof of a keyboard edit or proof of a valid release.
     // Suspend this ticket until a real same-row up matches that exact tick.
-    string? heldRow;
+    string? heldRow,routedRow;
     uint? pendingUp;
     long pendingSince;
     uint? downTick,upTick;
@@ -99,7 +99,7 @@ internal sealed class DraftAppend(TargetWindow owner,DesktopLink.Rect bounds,byt
     internal bool RowDown(string id,int timestamp,long time,bool sidebarOwnsFocus)
     {
         if (!Ready || string.IsNullOrEmpty(id) || sidebarPulse) return false;
-        heldRow=id;
+        heldRow=routedRow=id;
         downTick=unchecked((uint)timestamp);
         downTime=time;
         upTick=null;
@@ -123,11 +123,36 @@ internal sealed class DraftAppend(TargetWindow owner,DesktopLink.Rect bounds,byt
     internal bool HoldPanelPulse(bool onSidebar,bool pressed,long time)
     {
         if (!ownSidebar || !onSidebar || sidebarPulse || claimed || revoked || PendingUp ||
-            pressed!=Held || downTime<0 || time<downTime || time-downTime>100) return false;
+            !pressed || !Held || downTime<0 || time<downTime || time-downTime>100) return false;
         sidebarPulse=true;
         return true;
     }
-    internal bool PanelCurrent(bool onSidebar) => !sidebarPulse || claimed || onSidebar;
+    internal bool PanelCurrent(bool onSidebar) => !sidebarPulse && !AwaitingSecond || claimed || onSidebar;
+    // In a fast double-click the native timestamp can change just before WPF
+    // routes its second down. This is not an authorization. Suspend one
+    // stationary sample on our own panel and require the actual paired row
+    // within 64ms; no polling or first click can claim the ticket.
+    uint? secondTick;
+    long secondSince;
+    Point secondAt;
+    internal bool AwaitingSecond=>secondTick.HasValue;
+    internal bool HoldSecond(bool onSidebar,uint tick,Point point,long time)
+    {
+        if (!ownSidebar || !onSidebar || !Ready || routedRow==null ||
+            downTime<0 || time<downTime || time-downTime>500) return false;
+        secondTick=tick; secondSince=time; secondAt=point;
+        return true;
+    }
+    internal bool SameSecond(bool onSidebar,Point point,long time) =>
+        onSidebar && AwaitingSecond && !revoked && !claimed && point==secondAt &&
+        time>=secondSince && time-secondSince<=64;
+    internal bool PairSecond(bool onSidebar,string id,int timestamp,Point point,long time)
+    {
+        if (!SameSecond(onSidebar,point,time) || routedRow!=id || secondTick is not uint tick ||
+            unchecked((uint)timestamp-tick)>64) { Revoke(); return false; }
+        secondTick=null; sidebarPulse=true;
+        return true;
+    }
     internal bool PendingUp => pendingUp.HasValue;
     internal bool WithinUpDeadline(long time) => !PendingUp || time>=pendingSince && time-pendingSince<=100;
     internal bool HoldUp(uint tick,long time)
@@ -345,6 +370,8 @@ internal sealed partial class WeChatDraftQa
         { DraftTrace.Mark(DraftEvent.AppendExpired); CancelAppend(); return; }
         if (!item.PanelCurrent(foreground==sidebar))
         { DraftTrace.Mark(DraftEvent.AppendPanelLost); CancelAppend(); return; }
+        if (item.AwaitingSecond && (!onPanel || !item.SameSecond(foreground==sidebar,new(pt.X,pt.Y),now)))
+        { DraftTrace.Mark(DraftEvent.AppendPendingExpired); CancelAppend(); return; }
         if (pressed && !down && (!onPanel || item.PendingUp))
         { DraftTrace.Mark(DraftEvent.AppendOutside); CancelAppend(); return; }
         if (!InputUnchanged(pressed!=down && onPanel,out var changed))
@@ -356,6 +383,8 @@ internal sealed partial class WeChatDraftQa
             }
             if (item.MatchRowTick(tick,now)) DraftTrace.Mark(DraftEvent.AppendRoutedTick);
             else if (item.HoldPanelPulse(foreground==sidebar,pressed,now)) DraftTrace.Mark(DraftEvent.AppendSidebarPulse);
+            else if (!pressed && item.HoldSecond(foreground==sidebar,tick,new(pt.X,pt.Y),now))
+                DraftTrace.Mark(DraftEvent.AppendAwaitSecond);
             else if (!pressed && item.HoldUp(tick,now)) DraftTrace.Mark(DraftEvent.AppendPendingUp);
             else
             {
@@ -391,6 +420,21 @@ internal sealed partial class WeChatDraftQa
         if (actual==null && !blinking || !item.Witness(actual,Environment.TickCount64))
         { DraftTrace.Mark(DraftEvent.AppendAmbiguous); CancelAppend(); }
         else if (item.Result!=null) DraftTrace.Mark(DraftEvent.AppendInk);
+    }
+
+    public bool QaSecondClickAllowed(string id,int timestamp)
+    {
+        if (append is {AwaitingSecond:true} item)
+        {
+            if (!GetCursorPos(out var p) ||
+                !item.PairSecond(DesktopLink.GetForegroundWindow()==sidebar,id,timestamp,new(p.X,p.Y),Environment.TickCount64))
+            {
+                DraftTrace.Mark(DraftEvent.AppendUnpairedSecond);
+                CancelAppend(); GestureBlock=RetryHint; return false;
+            }
+            DraftTrace.Mark(DraftEvent.AppendPairedSecond);
+        }
+        return QaDoubleClickAllowed();
     }
 
     public bool QaDoubleClickAllowed()

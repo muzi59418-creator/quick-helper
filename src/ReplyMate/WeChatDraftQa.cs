@@ -17,6 +17,7 @@ internal interface IListDraftGuard
     bool ProtectMouseActivation();
     bool QaListGestureAllowed();
     bool QaDoubleClickAllowed()=>QaListGestureAllowed();
+    bool QaSecondClickAllowed(string id,int timestamp)=>QaDoubleClickAllowed();
     Task<bool> TryDoubleClick(string text)=>TryFill(text,true);
     void CancelAppend() {}
     void RowPress(string id,int timestamp) {}

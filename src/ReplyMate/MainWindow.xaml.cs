@@ -728,7 +728,7 @@ public partial class MainWindow : Window
         // Always recheck. A stale first failure must neither mask the current
         // reason nor authorize the second press under different evidence.
         DraftTrace.Mark(DraftEvent.Second);
-        var currentReady=listDraft.QaDoubleClickAllowed();
+        var currentReady=listDraft.QaSecondClickAllowed(row.Id,e.Timestamp);
         if (!firstDraftReady || !currentReady || firstDraftEpoch!=listDraft.GestureEpoch)
         {
             listDraft.CancelAppend();
