@@ -16,11 +16,12 @@ public record TargetWindow(IntPtr Handle, int ProcessId, string ProcessName, str
 }
 public static class DesktopLink
 {
-    // Add a real chat app here only after its direct-send flow passes separate live acceptance.
-    static readonly HashSet<string> DirectSendVerifiedProcesses = new(StringComparer.OrdinalIgnoreCase);
     public static string LastComposerDiagnostic { get; private set; } = "请先点击聊天输入框。";
-    public static bool CanDirectSend(TargetWindow target) =>
-        FindLocalTestWindow(target.Handle, target.ProcessId) != null || DirectSendVerifiedProcesses.Contains(target.ProcessName);
+    // A process name, title image or caret alone cannot prove the recipient or pending payload.
+    internal static TestChatWindow? LocalChat(TargetWindow target) =>
+        target.AppName == "本地测试窗口" && FindLocalTestWindow(target.Handle, target.ProcessId) is { } chat &&
+        target.Title == chat.Title ? chat : null;
+    public static bool CanDirectSend(TargetWindow target) => LocalChat(target) != null;
 
     static TestChatWindow? FindLocalTestWindow(IntPtr handle, int processId) =>
         handle != IntPtr.Zero && processId == Environment.ProcessId
@@ -80,6 +81,28 @@ public static class DesktopLink
     }
     public static string Label(string name) => name.ToLowerInvariant() switch { "weixin" or "wechat" => "微信", "wxwork" => "企业微信", "dingtalk" => "钉钉", _ => "其他窗口" };
     public static bool Supported(string name) => Label(name) is "微信" or "企业微信" or "钉钉";
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd,uint command);
+    internal static TargetWindow? ForegroundChat(IntPtr hwnd)
+    {
+        // Inspect the foreground owner only. Never enumerate unrelated window titles on every tick.
+        if (hwnd==IntPtr.Zero || GetForegroundWindow()!=hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd) ||
+            GetWindow(hwnd,4) != IntPtr.Zero || !GetWindowRect(hwnd,out var r) || r.Width<250 || r.Height<180)
+            return null;
+        GetWindowThreadProcessId(hwnd,out var pid);
+        if (pid==0 || (int)pid==Environment.ProcessId) return null;
+        try
+        {
+            using var process=Process.GetProcessById((int)pid);
+            var name=process.ProcessName;
+            if (!Supported(name)) return null;
+            var text=new StringBuilder(512); GetWindowText(hwnd,text,text.Capacity);
+            if (text.Length==0 || GetForegroundWindow()!=hwnd) return null;
+            return new TargetWindow(hwnd,(int)pid,name,text.ToString(),Label(name));
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        { return null; }
+    }
+
     public static List<TargetWindow> Windows(bool all = false)
     {
         var windows = new List<TargetWindow>();
@@ -132,6 +155,22 @@ public static class DesktopLink
     static double WindowScale(Window window, uint dpi) =>
         dpi > 0 ? dpi / 96d : System.Windows.Media.VisualTreeHelper.GetDpi(window).DpiScaleY;
 
+    [DllImport("user32.dll", EntryPoint="GetWindowLongW", SetLastError=true)]
+    static extern int GetDockWindowStyle(IntPtr hwnd,int index);
+    static bool NonTopmost(IntPtr hwnd)
+    {
+        int styles=GetDockWindowStyle(hwnd,-20); // GWL_EXSTYLE
+        return (styles!=0 || Marshal.GetLastWin32Error()==0) && (styles & 8)==0; // WS_EX_TOPMOST
+    }
+
+    internal static uint? DockFlags(bool changed,bool foreground,bool panelVisible,bool pinned,bool above)
+    {
+        bool lift=foreground && panelVisible && !pinned && !above;
+        if (!changed && !lift) return null;
+        const uint noActivation=0x0010 | 0x0200; // NOACTIVATE | NOOWNERZORDER
+        return noActivation | (lift ? 0u : 0x0004u) | (changed ? 0u : 0x0003u);
+    }
+
     public static void Dock(Window panel, TargetWindow target, string side, bool collapsed, double preferredWidth)
     {
         if (!Alive(target) || !IsWindowVisible(target.Handle) || IsIconic(target.Handle) || !GetWindowRect(target.Handle, out var r)) return;
@@ -157,9 +196,25 @@ public static class DesktopLink
             var placement = DockGeometry.Place(new PixelBox(targetVisible.Left,targetVisible.Top,targetVisible.Width,targetVisible.Height),new PixelBox(screen.Left,screen.Top,screen.Width,screen.Height),DockGeometry.VisibleWidth(preferredWidth,scale,horizontalInset),visibleHeight,side);
             int x = placement.Left-leftInset, y = placement.Top-topInset, w = placement.Width+horizontalInset, h = placement.Height+verticalInset;
             // Follow the foreground chat without becoming globally topmost or stealing typing focus.
-            bool chatForeground = GetForegroundWindow() == target.Handle;
-            if (own.Left != x || own.Top != y || own.Width != w || own.Height != h || chatForeground)
-                if (!SetWindowPos(handle, IntPtr.Zero, x, y, w, h, chatForeground ? 0x10u : 0x14u)) return;
+            bool changed=own.Left!=x || own.Top!=y || own.Width!=w || own.Height!=h;
+            // HWND_TOP can be refused for a background process. When the two
+            // frames are side by side, follow immediately BEHIND the foreground
+            // chat instead. This is still above the browser and keeps chat focus.
+            bool beside=placement.Left>=targetVisible.Right || placement.Right<=targetVisible.Left;
+            bool adjacent=GetWindow(target.Handle,3)==handle || // GW_HWNDPREV
+                (beside && GetWindow(target.Handle,2)==handle); // GW_HWNDNEXT
+            if (DockFlags(changed,GetForegroundWindow()==target.Handle,panel.IsVisible,panel.Topmost,adjacent) is uint flags)
+            {
+                // Never anchor behind a topmost window: that can promote the panel.
+                // Overlapping/maximized chat retains the non-activating HWND_TOP path.
+                bool lift=(flags & 4)==0;
+                var after=lift && beside && NonTopmost(target.Handle) ? target.Handle : IntPtr.Zero;
+                if (lift && GetForegroundWindow()!=target.Handle) return;
+                if (!SetWindowPos(handle,after,x,y,w,h,flags)) return;
+                // Close the race if the chat was pinned during SetWindowPos.
+                if (after!=IntPtr.Zero && !panel.Topmost && (GetDockWindowStyle(handle,-20) & 8)!=0)
+                    SetWindowPos(handle,new IntPtr(-2),0,0,0,0,0x213); // HWND_NOTOPMOST, no activate/move/size
+            }
             if (GetDpiForWindow(handle) == dpi) break;
         }
     }
@@ -299,7 +354,11 @@ public static class DesktopLink
             Send = () => {
                 EnsureDirectSendAllowed(target);
                 if (GetForegroundWindow() != target.Handle) throw new InvalidOperationException("目标窗口发生变化，未自动发送。请检查聊天框。");
-                Keys(0x0D);
+                // Never dispatch a global Enter. Even the legacy menu targets the exact native
+                // fixture and rechecks its own editor after the last asynchronous focus probe.
+                var chat = LocalChat(target) ?? throw new InvalidOperationException("测试会话已变化，未发送。");
+                if (!stillBound() || !chat.ComposerFocused) throw new InvalidOperationException("测试输入框焦点已变化，未发送。");
+                chat.SendExactDraft(expectedText);
             }
         },expectedText,send);
     }

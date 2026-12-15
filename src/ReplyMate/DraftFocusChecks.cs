@@ -1,0 +1,274 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Threading;
+
+namespace ReplyMate;
+
+// Real routed WPF list events without an HWND, real clipboard or any external input.
+internal static class DraftFocusChecks
+{
+    static readonly TargetWindow Chat=new((IntPtr)41,214,"Weixin","微信","微信");
+    static void Check(bool pass,string cause)
+    {
+        if (!pass) throw new InvalidOperationException(cause);
+    }
+    sealed class DelayedDraft : IListDraftGuard
+    {
+        internal bool Focus;
+        public long GestureEpoch { get; set; }
+        internal int Checked;
+        internal readonly List<string> Inputs=new();
+        internal readonly TaskCompletionSource<bool> Finish=new();
+        public bool ProtectMouseActivation() => Focus;
+        public bool QaListGestureAllowed() { Checked++; return Focus; }
+        public string? GestureBlock { get; set; }="未见光标";
+        public string? ClipboardBlock => null;
+        public string AppLabel => "微信";
+        public bool UsedDirectInput => false;
+        public Task<bool> TryFill(string text,bool fromListGesture)
+        {
+            Check(Focus && fromListGesture,"未确认焦点或不是双击。");
+            Inputs.Add(text);
+            return Finish.Task;
+        }
+    }
+    internal static void Down(ListBoxItem row,int count)
+    {
+        var e=new MouseButtonEventArgs(Mouse.PrimaryDevice,100,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseDownEvent};
+        typeof(MouseButtonEventArgs).GetProperty("ClickCount")!.SetValue(e,count);
+        row.RaiseEvent(e);
+        Check(e.Handled,"双击不应将焦点转给列表。");
+        row.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,101,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseUpEvent});
+    }
+
+    internal static void Activation(bool positive)
+    {
+        var panel=(IntPtr)17;
+        var third=(IntPtr)91;
+        var box=new DesktopLink.Rect{Left=12,Top=5,Right=790,Bottom=917};
+        var point=new WeChatDraftQa.Point{X=420,Y=705};
+        var press=new WeChatDraftQa.ActivationPress(Chat,box,point,100);
+        var moved=box; moved.Left++;
+        var drift=point; drift.X+=4;
+        var outside=point; outside.Y=110;
+        var title=new byte[]{12,13,14};
+        if (positive)
+        {
+            Check(press.Observe(Chat,box,point,Chat.Handle,panel,panel,true,100)==false &&
+                press.Observe(Chat,box,point,Chat.Handle,panel,panel,true,143)==false &&
+                press.Observe(Chat,box,point,Chat.Handle,panel,Chat.Handle,true,178)==true,
+                "侧栏先收到按下，78ms 后同一输入框仍按住才可重新取证。");
+            var click=new WeChatDraftQa.ComposerPress(Chat,box,title,press.At);
+            Check(click.Confirm(Chat,box,title,400,true,false,true)==true &&
+                  click.Confirm(Chat,box,title,950,true,false,false)==false &&
+                  click.Confirm(Chat,box,title,951,true,false,true)==null,
+                  "按原按下时刻计时，激活不得重新开始 850ms 窗口。");
+            return;
+        }
+        Check(press.Observe(Chat,box,point,Chat.Handle,panel,panel,false,100)==null &&
+            press.Observe(Chat,box,point,Chat.Handle,panel,Chat.Handle,false,145)==null &&
+            press.Observe(Chat,box,point,Chat.Handle,panel,Chat.Handle,true,201)==null &&
+            press.Observe(Chat,box,point,Chat.Handle,panel,Chat.Handle,true,99)==null &&
+            press.Observe(Chat,box,point,Chat.Handle,panel,third,true,180)==null &&
+            press.Observe(Chat,box,point,Chat.Handle,panel,IntPtr.Zero,true,180)==null &&
+            press.Observe(Chat,box,point,third,panel,Chat.Handle,true,180)==null &&
+            press.Observe(Chat,box,point,IntPtr.Zero,panel,Chat.Handle,true,180)==null &&
+            press.Observe(Chat,moved,point,Chat.Handle,panel,Chat.Handle,true,180)==null &&
+            press.Observe(Chat,box,drift,Chat.Handle,panel,Chat.Handle,true,180)==null &&
+            press.Observe(Chat with {},box,point,Chat.Handle,panel,Chat.Handle,true,180)==null &&
+            (press with { AtPoint=outside }).Observe(Chat,box,outside,Chat.Handle,panel,panel,true,100)==null,
+            "无按下、松开、超时、切窗、遮挡、拖动、重绑及非输入区域必须拒绝。");
+    }
+
+    internal static void TimedProof()
+    {
+        var box=new DesktopLink.Rect { Left=12,Top=5,Right=790,Bottom=917 };
+        var title=new byte[]{41,55,70};
+        var click=new WeChatDraftQa.ComposerPress(Chat,box,title,120);
+        var other=Chat with { Handle=(IntPtr)42,ProcessId=215 };
+        var moved=box; moved.Top++;
+        Check(click.Confirm(Chat,box,title,270,true,false,false)==false &&
+              click.Confirm(Chat,box,title.ToArray(),935,true,false,true)==true,
+              "已观察的点击在光标闪烁期间被误取消。");
+        Check(click.Confirm(Chat,box,title,971,true,false,true)==null &&
+              click.Confirm(Chat,box,title,119,true,false,true)==null &&
+              click.Confirm(Chat,moved,title,405,true,false,true)==null &&
+              click.Confirm(other,box,title,405,true,false,true)==null &&
+              click.Confirm(Chat with {},box,title,405,true,false,true)==null &&
+              click.Confirm(Chat,box,new byte[]{41,55,71},405,true,false,true)==null &&
+              click.Confirm(Chat,box,null,405,true,false,true)==null &&
+              click.Confirm(Chat,box,title,405,false,false,true)==null &&
+              click.Confirm(Chat,box,title,405,true,true,true)==null,
+              "过期、切窗、变位、变更标题、搜索或失焦后不应保留授权。");
+    }
+
+    internal static void SidebarBlink(bool positive)
+    {
+        var panel=(IntPtr)11;
+        var other=(IntPtr)22;
+        var box=new DesktopLink.Rect { Left=12,Top=5,Right=790,Bottom=917 };
+        var moved=box; moved.Top++;
+        var title=new byte[]{41,55,70};
+        var click=new WeChatDraftQa.ComposerPress(Chat,box,title,0);
+        foreach (string scenario in positive ? new[]{"visible","blink","handoff"} :
+            new[]{"late","lost","third","unknown","epoch","title","search","moved","rebound","none","back","expiredDuringRead"})
+        {
+            long now=scenario=="late" ? 851 : 638; // observed 03: 638 ms at the second press
+            var active=scenario=="lost" ? other : panel;
+            int epoch=1, requests=0, captures=0;
+            var ok=click.RecheckFromSidebar(panel,()=>epoch==1,()=>active,hwnd=>{
+                Check(hwnd==Chat.Handle && active==panel,"只能从自己的侧栏请求回原会话。");
+                requests++;
+                if (scenario=="handoff") active=IntPtr.Zero;
+                return true;
+            },()=>now,()=>{
+                Check(active==Chat.Handle,"不得在侧栏或其他窗口读屏。");
+                captures++;
+                bool? seen=click.Confirm(scenario=="rebound" ? Chat with {} : Chat,
+                    scenario=="moved" ? moved : box,scenario=="title" ? new byte[]{1} : title,
+                    now,true,scenario=="search",scenario!="none" && (scenario!="blink" || captures>1));
+                if (scenario=="back") active=panel;
+                if (scenario=="expiredDuringRead") now=851;
+                return seen;
+            },ms=>{
+                now+=ms;
+                if (scenario=="epoch") epoch++;
+                active=scenario=="third" ? other : scenario=="unknown" ? IntPtr.Zero : Chat.Handle;
+                return Task.CompletedTask;
+            },scenario=="handoff" ? new WeChatDraftQa.ReturnGap(()=>now) : null).GetAwaiter().GetResult();
+            Check(ok==positive,"光标复核异常："+scenario);
+            Check(requests==(scenario is "late" or "lost" ? 0 : 1),"未及时停止或重复请求："+scenario);
+            if (scenario is "late" or "lost" or "third" or "unknown" or "epoch")
+                Check(captures==0,"失焦或过期后仍在读屏。");
+            if (positive) Check(now<=850 && captures==(scenario=="blink" ? 2 : 1),"没有在原期限内重新确认光标。");
+        }
+    }
+
+    internal static void TransientZero(bool positive)
+    {
+        var panel=(IntPtr)11;
+        var other=(IntPtr)22;
+        foreach (string scenario in positive ? new[]{"single","timer","twice","jitter","nearLimit"} :
+            new[]{"initial","refused","expired","third","noReturn","slow","slowRequest","epoch","lateRead"})
+        {
+            var active=scenario=="initial" ? IntPtr.Zero : panel;
+            int requests=0, waits=0, polls=0;
+            long now=scenario=="expired" ? 985 : 563, epoch=1, started=now;
+            var gap=new WeChatDraftQa.ReturnGap(()=>now);
+            Check(!gap.HoldZero(),"未请求时不得等待。");
+            bool ok=WeChatDraftQa.ReturnFromSidebar(panel,Chat.Handle,
+                ()=>epoch==1 && WeChatQaSamples.CanReturnToBoundEditor(true,0,now),()=>{
+                    Check(now-started<200,"超过 200ms 后不应再次读取前台。");
+                    if (++polls==3 && scenario=="lateRead") now=started+201;
+                    return active;
+                },hwnd=>{
+                    Check(active==panel && hwnd==Chat.Handle,"只能回到已核验的聊天窗口。");
+                    requests++; active=IntPtr.Zero;
+                    if (scenario=="jitter") now+=16;
+                    if (scenario=="slowRequest") now+=200;
+                    return scenario!="refused";
+                },ms=>{
+                    Check(ms==Math.Min(20,200-(now-started)) && active==IntPtr.Zero,"等待超出回窗预算。");
+                    waits++;
+                    if (scenario=="timer")
+                        for (int n=0;n<6;n++) Check(gap.HoldZero(),"同一瞬间的计时器采样不得重复扣减等待次数。");
+                    now+=scenario switch { "slow"=>201, "jitter"=>78, "nearLimit" when waits==1=>188,
+                        "nearLimit"=>11, _=>ms };
+                    if (scenario=="epoch") epoch++;
+                    if (scenario!="noReturn" && (scenario is not ("twice" or "nearLimit") || waits==2))
+                        active=scenario=="third" ? other : Chat.Handle;
+                    return Task.CompletedTask;
+                },gap).GetAwaiter().GetResult();
+            Check(ok==positive && !gap.Active && !gap.HoldZero(),"空前台回窗误判或保留过期授权："+scenario);
+            Check(requests==(scenario=="initial" ? 0 : 1),"重复请求返回："+scenario);
+            Check(waits==(scenario is "initial" or "refused" or "slowRequest" ? 0 : scenario=="noReturn" ? 10 :
+                scenario is "twice" or "nearLimit" ? 2 : 1),"超出等待上限："+scenario);
+        }
+    }
+
+    internal static void Routed(string root,bool retry)
+    {
+        var store=new LibraryStore(Path.Combine(root,"focus-"+retry));
+        var parent=store.Data.Categories[0];
+        const string message="合成验收 02🙂\r\nhttps://example.invalid/check?a=2&b=3";
+        Entry Add(string title,string body) => store.SaveEntry(new Entry{ Title=title, CategoryId=parent.Id,
+            Parts=new(){new(){Text=body}} },Array.Empty<Category>(),null);
+        var one=Add("话术 A","不要填入此项");
+        var two=Add("话术 B",message);
+        var draft=new DelayedDraft();
+        var mode=Application.Current.ShutdownMode;
+        Application.Current.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+        var window=new MainWindow(store,Chat,draft);
+        try
+        {
+            var tab=window.CategoryRail.Children.OfType<ToggleButton>().Single(t=>Equals(t.Tag,parent.Id));
+            tab.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            var size=new Size(410,760);
+            window.RootLayout.Measure(size); window.RootLayout.Arrange(new Rect(size)); window.RootLayout.UpdateLayout();
+            var list=window.EntryList;
+            var first=(ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(one);
+            var second=(ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(two);
+            list.SelectedItem=one;
+            string Notice()=>window.NoticeText.Text;
+            if (!retry)
+            {
+                Down(first,1);
+                Check(Notice()=="" && draft.Inputs.Count==0,"单击误报双击失败。");
+                Down(first,2);
+                Check(Notice().Contains("未见光标") && draft.Inputs.Count==0,"未阻断失焦双击。");
+                window.ClearActionNotice();
+                Down(first,2); Down(first,3);
+                Check(Notice()=="" && draft.Inputs.Count==0,"重复路由/三击重复报告。");
+                draft.Focus=true;
+                Down(first,1); draft.Focus=false; Down(first,2);
+                Check(Notice().Contains("未见光标") && draft.Inputs.Count==0,"两击之间失焦仍执行了输入。");
+                int checkedBefore=draft.Checked;
+                Down(second,1); draft.Focus=true; Down(second,2);
+                Check(draft.Checked==checkedBefore+2 && !Notice().Contains("未见光标") && Notice().Contains("未发送") &&
+                    draft.Inputs.Count==0,"首击失败后也要复核第二击，不能借新焦点填入或沿用旧提示。");
+                Down(first,1); draft.GestureEpoch++; Down(first,2);
+                Check(draft.Inputs.Count==0 && Notice().Contains("未发送"),"不应把两个分别有效的不同凭据配为一次双击。");
+                return;
+            }
+            // A recovery hint is not a ticket. There is no automatic retry or
+            // retained failed row, even after a new, independent composer click.
+            draft.GestureBlock=WeChatDraftQa.RetryHint;
+            Down(first,1); Down(first,2);
+            Check(Notice().Contains("0.3 秒") && Notice().Contains("未填入、未发送") &&
+                draft.Inputs.Count==0 && !window.ActionNotice.IsHitTestVisible,"缺少可操作的点击恢复说明。");
+            window.FreshComposerObserved(Chat with {});
+            Check(Notice().Contains("未填入"),"其他窗口不得改变原提示。");
+            draft.Focus=true; draft.GestureEpoch++;
+            window.FreshComposerObserved(Chat);
+            Check(Notice().Contains("重新双击") && draft.Inputs.Count==0,"恢复确认不得重试旧话术。");
+            Down(first,2);
+            Check(draft.Inputs.Count==0,"之前失败的双击不应复用。");
+            window.ShowActionNotice("另一个操作的提示");
+            window.FreshComposerObserved(Chat);
+            Check(Notice()=="另一个操作的提示","确认输入框不应覆盖其他提示。");
+            Down(first,1); Down(second,2);
+            Check(draft.Inputs.Count==0,"跨话术误填。");
+            window.ShowActionNotice("旧结果，未填入、未发送。");
+            Down(second,1); Down(second,2);
+            Check(draft.Inputs.SequenceEqual(new[]{message}),"填入不对应双击的实际行。");
+            Check(!Notice().Contains("未填入"),"已启动填入却仍显示旧的失败提示。");
+            draft.Focus=false;
+            Down(second,2);
+            Check(!Notice().Contains("未填入") && draft.Inputs.Count==1,"填入等待时发生重入。");
+            draft.Finish.SetResult(true);
+            window.Dispatcher.Invoke(()=>{},DispatcherPriority.Background);
+            Check(!Notice().Contains("未填入") && Notice().Contains("未发送"),"异步结果未显示。");
+            string outcome=Notice();
+            Down(second,2); Down(second,3);
+            Check(Notice()==outcome && draft.Inputs.Count==1,"已填入后因重复路由误报失败。");
+        }
+        finally { window.Close(); Application.Current.ShutdownMode=mode; }
+    }
+}

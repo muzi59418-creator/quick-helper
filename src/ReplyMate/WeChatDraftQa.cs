@@ -9,12 +9,31 @@ using System.Windows.Threading;
 
 namespace ReplyMate;
 
-// Independent preview only: synthetic fixtures, verified conversation, no send command.
-internal sealed class WeChatDraftQa : IDisposable
+// This seam routes list gestures only. It contains no send command and cannot authorize sends.
+internal interface IListDraftGuard
+{
+    long GestureEpoch => 0;
+    bool ProtectMouseActivation();
+    bool QaListGestureAllowed();
+    bool QaDoubleClickAllowed()=>QaListGestureAllowed();
+    Task<bool> TryDoubleClick(string text)=>TryFill(text,true);
+    void CancelAppend() {}
+    void RowRelease() {}
+    string? GestureBlock { get; }
+    Task<bool> TryFill(string text,bool fromListGesture);
+    string? ClipboardBlock { get; }
+    string AppLabel { get; }
+    bool UsedDirectInput { get; }
+}
+
+internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
 {
     internal const int ArmKeyId = 73;
     internal const int CheckKeyId = 74;
-    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    // Prioritize the transition sample over background layout/probe callbacks.
+    // The extra tick checks only the button state; do not double screen sampling.
+    readonly DispatcherTimer timer = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(8) };
+    long observedAt = -1;
     readonly IntPtr sidebar;
     TargetWindow? target;
     DesktopLink.Rect rect;
@@ -29,14 +48,75 @@ internal sealed class WeChatDraftQa : IDisposable
     long pendingEditorClickAt = -1;
     readonly bool hasHotkeys;
     readonly bool previewTextOnly;
-    internal bool IsArmed => TargetMatches();
+    readonly Func<IntPtr,bool,TargetWindow?>? boundCandidate;
+    internal sealed record ComposerPress(TargetWindow Owner,DesktopLink.Rect Rect,byte[] Title,long At)
+    {
+        internal bool Matches(TargetWindow? owner,DesktopLink.Rect rect,byte[]? title,long now) =>
+            ReferenceEquals(Owner,owner) && Rect.Equals(rect) && AutoClickIsFresh(At,now) &&
+            title != null && CryptographicOperations.FixedTimeEquals(Title,title);
+
+        // null = abort, false = only the blink may be retried, true = freshly witnessed.
+        internal bool? Confirm(TargetWindow? owner,DesktopLink.Rect rect,byte[]? title,long now,
+            bool sameForeground,bool searchActive,bool caretVisible) =>
+            sameForeground && !searchActive && Matches(owner,rect,title,now) ? caretVisible : null;
+
+        // A matched list gesture may request one return, never a paste. This
+        // cannot manufacture evidence from a sidebar caret or restart the clock.
+        internal async Task<bool> RecheckFromSidebar(IntPtr sidebar,Func<bool> sameEpoch,
+            Func<IntPtr> foreground,Func<IntPtr,bool> request,Func<long> clock,
+            Func<bool?> inspect,Func<int,Task> delay,ReturnGap? gap=null)
+        {
+            bool Fresh() => sameEpoch() && AutoClickIsFresh(At,clock());
+            if (!await ReturnFromSidebar(sidebar,Owner.Handle,Fresh,foreground,request,delay,gap)) return false;
+            for (int i=0;i<35 && Fresh() && foreground()==Owner.Handle;i++)
+            {
+                var seen=inspect();
+                if (seen==null) return false;
+                if (seen==true) return Fresh() && foreground()==Owner.Handle;
+                await delay(25);
+            }
+            return false;
+        }
+    }
+    ComposerPress? autoPending, awaitingCaret, returningForCaret;
+    // Only an actual held button over the attached editor, with our own panel
+    // foreground, may wait for mouse activation. This is NOT a ComposerPress.
+    // It never reads the background window, requests focus or supplies a title.
+    internal sealed record ActivationPress(TargetWindow Owner,DesktopLink.Rect Rect,Point AtPoint,long At)
+    {
+        // false: still on the panel, true: observe a new foreground witness NOW,
+        // null: irrevocably discard. The original down starts both deadlines.
+        internal bool? Observe(TargetWindow? bound,DesktopLink.Rect box,Point p,IntPtr hitRoot,
+            IntPtr sidebar,IntPtr foreground,bool held,long now)
+        {
+            if (!held || At<0 || now<At || now-At>100 || sidebar==IntPtr.Zero || Owner.Handle==sidebar ||
+                Owner.Handle==IntPtr.Zero || !ReferenceEquals(bound,Owner) || !Supported(bound) ||
+                Owner.AppName!="微信" || hitRoot!=Owner.Handle || !Rect.Equals(box) ||
+                Math.Abs((long)p.X-AtPoint.X)>3 || Math.Abs((long)p.Y-AtPoint.Y)>3 ||
+                PersonalComposerOffset(box.Width,box.Height,true) is not int offset ||
+                !PointerInPersonalComposer(p.X-box.Left,p.Y-box.Top,box.Width,box.Height,offset)) return null;
+            return foreground==sidebar ? false : foreground==Owner.Handle ? true : null;
+        }
+    }
+    ActivationPress? activating;
+    internal const string RetryHint="未确认微信输入框";
+    internal event Action<TargetWindow>? FreshComposer;
+
+    internal static bool PointerInPersonalComposer(int x,int y,int width,int height,int offset) =>
+        x >= 310 && x < Math.Min(778,width-16) &&
+        y >= 590+offset && y < Math.Min(755+offset,height-60);
+    internal static bool AutoClickIsFresh(long stamp,long now) => stamp >= 0 && now >= stamp && now-stamp <= 850;
+    public long GestureEpoch { get; private set; }
+    internal bool IsArmed => awaitingCaret == null && TargetMatches();
     internal string ConfirmationFailure { get; private set; } = "输入框尚未核对";
     bool FailConfirmation(string reason) { ConfirmationFailure = reason; return false; }
-    internal WeChatDraftQa(IntPtr sidebar, bool enableHotkeys = true, bool previewTextOnly = false)
+    internal WeChatDraftQa(IntPtr sidebar, bool enableHotkeys = true, bool previewTextOnly = false, Func<IntPtr,bool,TargetWindow?>? boundCandidate = null)
     {
         this.sidebar = sidebar;
         hasHotkeys = enableHotkeys;
         this.previewTextOnly = previewTextOnly;
+        this.boundCandidate = boundCandidate;
+        DraftTrace.Start(previewTextOnly && !enableHotkeys);
         if (enableHotkeys && !DesktopLink.RegisterHotKey(sidebar, ArmKeyId, 0x4007, 0x7A))
             throw new InvalidOperationException("测试快捷键已占用，未开启微信测试入口。");
         if (enableHotkeys && !DesktopLink.RegisterHotKey(sidebar, CheckKeyId, 0x4007, 0x79))
@@ -48,7 +128,10 @@ internal sealed class WeChatDraftQa : IDisposable
         timer.Start();
     }
 
-    internal bool Arm(TargetWindow? supplied, bool requireVisibleCaret = false)
+    internal bool Arm(TargetWindow? supplied, bool requireVisibleCaret = false) =>
+        Arm(supplied,requireVisibleCaret,null);
+
+    bool Arm(TargetWindow? supplied, bool requireVisibleCaret, ComposerPress? click)
     {
         Disarm();
         if (supplied == null || !Supported(supplied) || DesktopLink.GetForegroundWindow() != supplied.Handle ||
@@ -73,16 +156,27 @@ internal sealed class WeChatDraftQa : IDisposable
             composerOffset = matchedOffset.Value;
             origin = new Point { X = rect.Left, Y = rect.Top };
             if (SearchActive()) return FailConfirmation("搜索框仍处于活动状态");
-            if (requireVisibleCaret && !Caret()) return FailConfirmation("未看到消息输入框光标");
+            if (requireVisibleCaret && !Caret())
+            {
+                if (click == null) return FailConfirmation("未看到消息输入框光标");
+                // Keep focus in the chat during a blink. This is NOT permission
+                // to fill: only a visible caret in this same session can grant it.
+                awaitingCaret=click;
+            }
         }
         proof = CaptureTitle();
-        if (proof == null) return FailConfirmation("无法核对当前会话标题");
+        if (proof == null || click!=null && (!click.Matches(supplied,rect,proof,Environment.TickCount64) ||
+            DesktopLink.GetForegroundWindow()!=supplied.Handle))
+        {
+            Disarm();
+            return FailConfirmation("无法核对当前会话标题");
+        }
         ConfirmationFailure = "";
         verifiedAt = Environment.TickCount64;
         target = supplied;
         // The preview button confirms a currently visible caret in this exact
         // conversation. Losing foreground or changing its title still cancels.
-        if (previewTextOnly) { allowed = true; lastEditorAt = verifiedAt; }
+        if (previewTextOnly && awaitingCaret==null) { allowed = true; lastEditorAt = verifiedAt; }
         return true;
     }
 
@@ -96,11 +190,15 @@ internal sealed class WeChatDraftQa : IDisposable
     internal static bool Supported(TargetWindow? w) => w != null &&
         (w.AppName == "微信" && string.Equals(w.ProcessName,"Weixin",StringComparison.OrdinalIgnoreCase) ||
          w.AppName == "企业微信" && string.Equals(w.ProcessName,"WXWork",StringComparison.OrdinalIgnoreCase));
-    internal string AppLabel => enterprise ? "企微" : "微信";
+    public string AppLabel => enterprise ? "企微" : "微信";
 
     internal void Disarm()
     {
+        CancelAppend();
+        GestureEpoch++;
         target = null; proof = null; verifiedAt = -1;
+        autoPending = awaitingCaret = null;
+        activating = null;
         allowed = false; lastEditorAt = -1; pendingEditorClickAt = -1;
     }
 
@@ -111,24 +209,262 @@ internal sealed class WeChatDraftQa : IDisposable
         r.Left == rect.Left && r.Top == rect.Top && r.Right == rect.Right && r.Bottom == rect.Bottom;
 
     bool Current() => TargetMatches() && DesktopLink.GetForegroundWindow() == target!.Handle;
-    internal bool ProtectMouseActivation() => Current();
-    internal bool QaListGestureAllowed()
+    public bool ProtectMouseActivation()
+    {
+        bool current=Current();
+        DraftTrace.Mark(current ? DraftEvent.ProtectEligible : DraftEvent.ProtectIneligible,lastEditorAt);
+        return current;
+    }
+    // Only the original unconfirmed mouse-down survives our own pre-activation.
+    // Never inspect another window's pixels, set allowed or seed lastEditorAt here.
+    bool PendingAtSidebar(ComposerPress click) =>
+        previewTextOnly && !enterprise && !allowed && lastEditorAt<0 &&
+        ReferenceEquals(click,awaitingCaret) && TargetMatches() &&
+        sidebar!=IntPtr.Zero && DesktopLink.IsWindowVisible(sidebar) && !DesktopLink.IsIconic(sidebar) &&
+        DesktopLink.GetForegroundWindow()==sidebar && click.Matches(target,rect,proof,Environment.TickCount64);
+
+    public bool QaListGestureAllowed()
+    {
+        CancelAppend(); // arrow and every other non-double-click request
+        return OriginalGesture();
+    }
+    bool OriginalGesture()
     {
         GestureBlock = null;
-        if (!TargetMatches()) { GestureBlock = "测试会话或窗口位置已变化"; return false; }
+        if (!TargetMatches())
+        {
+            DraftTrace.Mark(DraftEvent.NoBinding,lastEditorAt);
+            if (awaitingCaret!=null || previewTextOnly && allowed) Disarm();
+            GestureBlock = previewTextOnly ? RetryHint : "测试会话或窗口位置已变化";
+            return false;
+        }
         var foreground = DesktopLink.GetForegroundWindow();
-        if (foreground == target!.Handle ||
-            WeChatQaSamples.CanReturnToBoundEditor(foreground == sidebar, lastEditorAt, Environment.TickCount64)) return true;
-        GestureBlock = foreground == sidebar ? "侧栏没有收到本次输入框的有效光标" : "已切到其他窗口";
+        if (foreground == target!.Handle)
+        {
+            if (previewTextOnly && !allowed && awaitingCaret==null)
+            { DraftTrace.Mark(DraftEvent.FillNoConsent,lastEditorAt); GestureBlock=RetryHint; return false; }
+            DraftTrace.Mark(DraftEvent.Foreground,lastEditorAt); return true;
+        }
+        if (foreground==sidebar && awaitingCaret is {} pending &&
+            ReferenceEquals(boundCandidate?.Invoke(foreground,false),target) && PendingAtSidebar(pending))
+        {
+            // This permits pairing the two clicks on the same row and epoch ONLY.
+            DraftTrace.Mark(DraftEvent.BlinkSidebar);
+            return true;
+        }
+        if (awaitingCaret!=null) Disarm();
+        if ((!previewTextOnly || allowed) &&
+            WeChatQaSamples.CanReturnToBoundEditor(foreground == sidebar, lastEditorAt, Environment.TickCount64))
+        { DraftTrace.Mark(DraftEvent.RecentSidebar,lastEditorAt); return true; }
+        DraftTrace.Mark(foreground!=sidebar ? DraftEvent.OtherForeground :
+            lastEditorAt<0 ? DraftEvent.NoSidebarProof : DraftEvent.OldSidebarProof,lastEditorAt);
+        if (previewTextOnly) allowed=false; // A rejected pair cannot revive an old click.
+        GestureBlock = foreground != sidebar ? "已切到其他窗口" :
+            previewTextOnly ? RetryHint : "侧栏没有收到本次输入框的有效光标";
         return false;
     }
-    internal string? GestureBlock { get; private set; }
+    public string? GestureBlock { get; private set; }
+    // Regular portable use: a real click in the attached foreground composer
+    // can replace the extra confirmation button. Never arm from a list click,
+    // from another window, or from a stale coordinate after a resize.
+    void ObservePortableClick(bool pressed, IntPtr foreground,long sampleAt)
+    {
+        if (!previewTextOnly || boundCandidate == null) return;
+        var candidate = boundCandidate(foreground,pressed && !down);
+        if (activating!=null || pressed && !down && foreground==sidebar && candidate?.AppName=="微信")
+        {
+            // If mouse-down beat foreground activation, never infer a click from
+            // pointer drift, the unreliable low bit, or a later visible caret.
+            var prior=activating;
+            activating=null;
+            if (!pressed || candidate==null || foreground!=sidebar && foreground!=candidate.Handle) return;
+            if (!GetCursorPos(out var pt) || !DesktopLink.GetWindowRect(sidebar,out var panel))
+            { Disarm(); return; }
+            if (pt.X>=panel.Left && pt.X<panel.Right && pt.Y>=panel.Top && pt.Y<panel.Bottom) return;
+            if (prior==null) Disarm();
+            if (!DesktopLink.IsWindowVisible(candidate.Handle) || DesktopLink.IsIconic(candidate.Handle) ||
+                !DesktopLink.GetWindowRect(candidate.Handle,out var area) ||
+                PersonalComposerOffset(area.Width,area.Height,true) is not int shift ||
+                !PointerInPersonalComposer(pt.X-area.Left,pt.Y-area.Top,area.Width,area.Height,shift) ||
+                !DesktopLink.Alive(candidate) || DesktopLink.GetDpiForWindow(candidate.Handle)!=96) return;
+            var wait=prior ?? new ActivationPress(candidate,area,pt,sampleAt);
+            var hit=WindowFromPoint(pt);
+            var state=wait.Observe(candidate,area,pt,hit==IntPtr.Zero ? hit : GetAncestor(hit,2),
+                sidebar,foreground,DesktopLink.KeyDown(1),Environment.TickCount64);
+            if (state==false)
+            {
+                var latest=DesktopLink.GetForegroundWindow();
+                if (latest!=sidebar && latest!=candidate.Handle) return;
+                if (prior==null) DraftTrace.Mark(DraftEvent.ActivationPending);
+                activating=wait;
+            }
+            else if (state==true && prior!=null && DesktopLink.GetForegroundWindow()==candidate.Handle)
+            {
+                DraftTrace.Mark(DraftEvent.ActivationHeld);
+                WitnessPress(candidate,area,wait.At);
+            }
+            return;
+        }
+        if (candidate == null || candidate.AppName != "微信" || candidate.Handle != foreground ||
+            !DesktopLink.IsWindowVisible(candidate.Handle) || DesktopLink.IsIconic(candidate.Handle))
+        {
+            if (autoPending!=null) DraftTrace.Mark(DraftEvent.LostPress,lastEditorAt);
+            autoPending = null; return;
+        }
+        if (pressed && !down)
+        {
+            autoPending = null;
+            if (!GetCursorPos(out var p) || !DesktopLink.GetWindowRect(sidebar,out var side))
+            { Disarm(); return; }
+            if (p.X>=side.Left && p.X<side.Right && p.Y>=side.Top && p.Y<side.Bottom) return;
+            // Never borrow an older title or editor proof for a new click.
+            var hadEditor=allowed;
+            Disarm();
+            if (DesktopLink.GetWindowRect(candidate.Handle,out var box)
+                && PersonalComposerOffset(box.Width,box.Height,true) is int offset
+                && PointerInPersonalComposer(p.X-box.Left,p.Y-box.Top,box.Width,box.Height,offset)
+                && Supported(candidate) && DesktopLink.Alive(candidate)
+                && DesktopLink.GetDpiForWindow(candidate.Handle)==96 && DesktopLink.GetForegroundWindow()==foreground)
+            {
+                WitnessPress(candidate,box,sampleAt);
+            }
+            else if (hadEditor) DraftTrace.Mark(DraftEvent.OutsidePress);
+        }
+        if (autoPending is not { } pending) return;
+        if (!ReferenceEquals(pending.Owner,candidate) || !AutoClickIsFresh(pending.At,Environment.TickCount64) ||
+            !DesktopLink.GetWindowRect(candidate.Handle,out var current) || !pending.Rect.Equals(current))
+        { DraftTrace.Mark(DraftEvent.MovedOrExpired); autoPending = null; return; }
+        if (!pressed)
+        {
+            bool armed=Arm(candidate,true,pending);
+            DraftTrace.Mark(!armed ? DraftEvent.ReleaseDenied :
+                awaitingCaret!=null ? DraftEvent.BlinkPending : DraftEvent.Ready,lastEditorAt);
+            if (armed && allowed) FreshComposer?.Invoke(candidate);
+        }
+    }
+
+    void WitnessPress(TargetWindow candidate,DesktopLink.Rect box,long at)
+    {
+        origin=new Point { X=box.Left,Y=box.Top };
+        DraftTrace.Mark(DraftEvent.ComposerDown);
+        if (CaptureTitle() is byte[] title && DesktopLink.GetForegroundWindow()==candidate.Handle &&
+            AutoClickIsFresh(at,Environment.TickCount64)) autoPending=new(candidate,box,title,at);
+        else DraftTrace.Mark(DraftEvent.ReleaseDenied);
+    }
+
+    // A list press during the blink must not cancel a real composer click. Never
+    // extend the original 850 ms or let a sidebar press manufacture permission.
+    bool? InspectAwaitingCaret(ComposerPress click)
+    {
+        if (!Current()) return null;
+        var title=CaptureTitle();
+        var search=SearchActive();
+        var caret=!search && Caret();
+        var now=Environment.TickCount64;
+        var result=click.Confirm(target,rect,title,now,Current(),search,caret);
+        if (result==null)
+            DraftTrace.Mark(search ? DraftEvent.SearchBlocked : !AutoClickIsFresh(click.At,now)
+                ? DraftEvent.BlinkExpired : DraftEvent.TitleChanged);
+        return result;
+    }
+    void ConfirmCaret(ComposerPress click)
+    {
+        if (!ReferenceEquals(awaitingCaret,click)) return;
+        if (!Current() || !click.Matches(target,rect,proof,Environment.TickCount64))
+        { Disarm(); return; }
+        awaitingCaret=null; allowed=true; lastEditorAt=Environment.TickCount64;
+        DraftTrace.Mark(DraftEvent.Ready,lastEditorAt);
+        if (previewTextOnly) FreshComposer?.Invoke(click.Owner);
+    }
+    void ObserveAwaitingCaret(ComposerPress click)
+    {
+        var active=DesktopLink.GetForegroundWindow();
+        if (active==IntPtr.Zero && ReferenceEquals(returningForCaret,click) && returnGap.HoldZero()) return;
+        if (active!=click.Owner.Handle || !TargetMatches())
+        {
+            if (active==sidebar && PendingAtSidebar(click)) return;
+            DraftTrace.Mark(!AutoClickIsFresh(click.At,Environment.TickCount64)
+                ? DraftEvent.BlinkExpired : DraftEvent.LostFocus);
+            Disarm(); return;
+        }
+        // While returning, only the original double-click task can grant a
+        // fresh witness. The timer still revokes on any unrelated focus.
+        if (ReferenceEquals(returningForCaret,click)) return;
+        var seen=InspectAwaitingCaret(click);
+        if (seen==null) Disarm();
+        else if (seen==true) ConfirmCaret(click);
+    }
+
+#if DRAFT_QA_TRACE
+    // A potentially missed edge is a diagnostic HINT, never evidence. The
+    // unreliable low bit is not consulted by any input or focus decision.
+    void TraceShortTapHint()
+    {
+        if (!DraftTrace.Enabled || !previewTextOnly || boundCandidate==null) return;
+        var fg=DesktopLink.GetForegroundWindow();
+        var candidate=boundCandidate(fg,false);
+        if (candidate?.Handle!=fg || candidate.AppName!="微信" || !DesktopLink.GetWindowRect(fg,out var bounds) ||
+            PersonalComposerOffset(bounds.Width,bounds.Height,true) is not int offset ||
+            !GetCursorPos(out var p) || !DesktopLink.GetWindowRect(sidebar,out var panel) ||
+            p.X>=panel.Left && p.X<panel.Right && p.Y>=panel.Top && p.Y<panel.Bottom) return;
+        if (PointerInPersonalComposer(p.X-bounds.Left,p.Y-bounds.Top,bounds.Width,bounds.Height,offset))
+            DraftTrace.Mark(DraftEvent.UnconfirmedTapHint,lastEditorAt);
+    }
+#endif
+
     void Observe()
     {
-        bool pressed = (GetAsyncKeyState(1) & 0x8000) != 0;
+        var mouseState=GetAsyncKeyState(1);
+        bool pressed = (mouseState & 0x8000) != 0;
+#if DRAFT_QA_TRACE
+        if ((mouseState & 1)!=0 && !pressed && !down) TraceShortTapHint();
+#endif
+        var sampleAt=Environment.TickCount64;
+        if (pressed==down && sampleAt-observedAt<16) return;
+        observedAt=sampleAt;
+        // The timer must not poll on behalf of an expired foreground request.
+        if (returnGap.Active && returnGap.RemainingMs==0)
+        {
+            DraftTrace.Mark(DraftEvent.ReturnDeadline);
+            returnGap.End(); Disarm(); down=pressed; return;
+        }
         var foreground = DesktopLink.GetForegroundWindow();
+        // The timer observes the same transfer, not another retry. Never sample
+        // the screen or grant permission on a zero or unrelated foreground.
+        if (returnGap.Active && foreground!=sidebar && foreground!=target?.Handle)
+        {
+            if (foreground!=IntPtr.Zero || (pressed && !down) || !returnGap.HoldZero())
+            {
+                DraftTrace.Mark(foreground!=IntPtr.Zero ? DraftEvent.ReturnOther :
+                    pressed && !down ? DraftEvent.ReturnNewPress :
+                    returnGap.RemainingMs==0 ? DraftEvent.ReturnDeadline : DraftEvent.ReturnExpired);
+                returnGap.End(); Disarm();
+            }
+            down=pressed;
+            return;
+        }
+        ObservePortableClick(pressed,foreground,sampleAt);
+        if (awaitingCaret is {} click)
+        {
+            if (pressed && !down && (!GetCursorPos(out var location) ||
+                !DesktopLink.GetWindowRect(sidebar,out var bounds) || location.X<bounds.Left || location.X>=bounds.Right ||
+                location.Y<bounds.Top || location.Y>=bounds.Bottom)) Disarm();
+            else ObserveAwaitingCaret(click);
+            down=pressed;
+            return;
+        }
+        if (append!=null)
+        {
+            ObserveAppend(pressed,foreground,sampleAt);
+            down=pressed; return;
+        }
+        // No authority remains after a paste or a failed click. An old title
+        // cannot grant another fill; do not stall the UI input sampler reading
+        // the search region of a stale window on every tick.
+        if (previewTextOnly && !allowed) { down=pressed; return; }
         if (!TargetMatches() || (foreground != target!.Handle && foreground != sidebar))
         {
+            if (allowed) DraftTrace.Mark(DraftEvent.LostFocus,lastEditorAt);
             allowed = false; lastEditorAt = -1; pendingEditorClickAt = -1;
         }
         else if (foreground == target.Handle)
@@ -151,7 +487,7 @@ internal sealed class WeChatDraftQa : IDisposable
                     }
                     else
                     {
-                        allowed = p.X >= rect.Left+310 && p.X < Math.Min(rect.Left+778, rect.Right-16) && p.Y >= rect.Top+590+composerOffset && p.Y < Math.Min(rect.Top+755+composerOffset,rect.Bottom-60) && SameTitle();
+                        allowed = !previewTextOnly && PointerInPersonalComposer(p.X-rect.Left,p.Y-rect.Top,rect.Width,rect.Height,composerOffset) && SameTitle();
                     }
                 }
             }
@@ -172,7 +508,11 @@ internal sealed class WeChatDraftQa : IDisposable
             }
             else
             {
-                if (SearchActive()) { allowed = false; lastEditorAt = -1; }
+                if (SearchActive())
+                {
+                    if (allowed) DraftTrace.Mark(DraftEvent.SearchBlocked,lastEditorAt);
+                    allowed = false; lastEditorAt = -1;
+                }
                 if (allowed && Caret()) lastEditorAt = now;
             }
         }
@@ -180,18 +520,21 @@ internal sealed class WeChatDraftQa : IDisposable
         {
             pendingEditorClickAt = -1;
             if (!WeChatQaSamples.CanReturnToBoundEditor(true,lastEditorAt,Environment.TickCount64))
+            {
+                if (allowed) DraftTrace.Mark(DraftEvent.SidebarExpired,lastEditorAt);
                 allowed = false;
+            }
         }
         down = pressed;
     }
 
-    internal string? ClipboardBlock { get; private set; }
-    internal bool UsedDirectInput { get; private set; }
+    public string? ClipboardBlock { get; private set; }
+    public bool UsedDirectInput { get; private set; }
 
-    internal System.Threading.Tasks.Task<bool> TryFill(string text, bool fromListGesture = false) =>
+    public System.Threading.Tasks.Task<bool> TryFill(string text, bool fromListGesture = false) =>
         previewTextOnly
             ? fromListGesture && WeChatQaSamples.CanUsePreviewText(text)
-                ? TryFillCore((safe,caret) => WeChatQaClipboard.PastePreviewText(text,safe,caret,() => UsedDirectInput = true), true)
+                ? TryFillCore((safe,caret) => WeChatQaClipboard.PastePreviewText(text,sidebar,safe,caret,() => UsedDirectInput = true), true)
                 : System.Threading.Tasks.Task.FromResult(false)
             : WeChatQaSamples.CanType(text)
             ? TryFillCore((safe,caret) => WeChatQaClipboard.Paste(text,safe,caret),fromListGesture)
@@ -204,28 +547,87 @@ internal sealed class WeChatDraftQa : IDisposable
         return TryFillCore((safe,caret) => WeChatQaClipboard.PasteAttachment(data,safe,caret),fromListGesture);
     }
 
+    // Active only across one accepted foreground request. No retry of the
+    // request, no extension of the original 850/1000ms evidence or loop budget.
+    readonly ReturnGap returnGap=new();
+    internal sealed class ReturnGap(Func<long>? clock=null)
+    {
+        readonly Stopwatch elapsed=new();
+        long origin, lastLogged;
+        Func<bool>? valid;
+        internal bool Active => valid!=null;
+        internal void StartClock()
+        {
+            origin=clock?.Invoke() ?? 0;
+            lastLogged=-20;
+            elapsed.Restart();
+        }
+        internal void Begin(Func<bool> fresh) => valid=fresh;
+        internal void End() { valid=null; elapsed.Stop(); }
+        long Age => clock==null ? elapsed.ElapsedMilliseconds : clock()-origin;
+        internal int RemainingMs => Age is >=0 and <200 and var age ? 200-(int)age : 0;
+        internal bool HoldZero()
+        {
+            if (valid==null || !valid()) return false;
+            var age=Age;
+            if (age is <0 or >=200) return false;
+            // Timer and await continuation can see the same transition. Rate
+            // limit diagnostics only. Both share the original absolute deadline.
+            if (age-lastLogged>=20) { lastLogged=age; DraftTrace.Mark(DraftEvent.ReturnTransientZero); }
+            return true;
+        }
+    }
+
     // SetForegroundWindow can finish its foreground handoff asynchronously.
     // Request it once and trust only a fresh observation of the bound window.
     // Never take focus back from a third app or reuse expired editor evidence.
     internal static async Task<bool> ReturnFromSidebar(IntPtr sidebar, IntPtr destination,
-        Func<bool> valid, Func<IntPtr> foreground, Action<IntPtr> request, Func<int,Task> delay)
+        Func<bool> valid, Func<IntPtr> foreground, Func<IntPtr,bool> request, Func<int,Task> delay,
+        ReturnGap? gap=null)
     {
         if (destination == IntPtr.Zero || sidebar == IntPtr.Zero || destination == sidebar ||
-            !valid() || foreground() != sidebar) return false;
-        request(destination);
-        for (int i = 0; i <= 10; i++)
+            !valid()) { DraftTrace.Mark(DraftEvent.ReturnInvalid); return false; }
+        if (foreground() != sidebar) { DraftTrace.Mark(DraftEvent.ReturnNotSidebar); return false; }
+        DraftTrace.Mark(DraftEvent.ReturnRequested);
+        gap?.StartClock(); // the single OS call counts against the same 200ms
+        if (!request(destination)) gap=null;
+        gap?.Begin(valid);
+        try
         {
-            if (!valid()) return false;
-            var active = foreground();
-            if (active == destination) return true;
-            if (active != sidebar || i == 10) return false;
-            await delay(20);
+            for (int i = 0; i <= 10; i++)
+            {
+                if (!valid()) { DraftTrace.Mark(DraftEvent.ReturnExpired); return false; }
+                if (gap?.RemainingMs==0) { DraftTrace.Mark(DraftEvent.ReturnDeadline); return false; }
+                var active = foreground();
+                if (active!=IntPtr.Zero && active!=destination && active!=sidebar)
+                { DraftTrace.Mark(DraftEvent.ReturnOther); return false; }
+                if (gap?.RemainingMs==0) { DraftTrace.Mark(DraftEvent.ReturnDeadline); return false; }
+                if (active==destination) { DraftTrace.Mark(DraftEvent.ReturnArrived); return true; }
+                if (i==10 || active==IntPtr.Zero && gap?.HoldZero()!=true)
+                {
+                    DraftTrace.Mark(gap?.RemainingMs==0 ? DraftEvent.ReturnDeadline :
+                        active==IntPtr.Zero ? DraftEvent.ReturnNoForeground : DraftEvent.ReturnTimeout);
+                    return false;
+                }
+                int wait=Math.Min(20,gap?.RemainingMs ?? 20);
+                if (wait==0) { DraftTrace.Mark(DraftEvent.ReturnDeadline); return false; }
+                await delay(wait);
+            }
+            return false;
         }
-        return false;
+        finally { gap?.End(); }
+    }
+
+    static bool RequestReturn(IntPtr hwnd,long editorAt)
+    {
+        var accepted=DesktopLink.SetForegroundWindow(hwnd);
+        DraftTrace.Mark(accepted ? DraftEvent.ReturnApiYes : DraftEvent.ReturnApiNo,editorAt);
+        return accepted;
     }
 
     async System.Threading.Tasks.Task<bool> TryFillCore(
-        Func<Func<bool>,Func<bool>,System.Threading.Tasks.Task<string?>> paste, bool fromListGesture)
+        Func<Func<bool>,Func<bool>,System.Threading.Tasks.Task<string?>> paste, bool fromListGesture,
+        DraftAppend? previous=null, Action<DraftSurface,Rectangle,IntPtr>? seed=null)
     {
         ClipboardBlock = null;
         UsedDirectInput = false;
@@ -234,40 +636,105 @@ internal sealed class WeChatDraftQa : IDisposable
         var consent = proof;
         bool SameBinding() => bound != null && consent != null && ReferenceEquals(bound, target)
             && ReferenceEquals(consent, proof) && TargetMatches();
-        if (!allowed || !SameBinding()) return Block("请重新点击消息输入框并确认");
+        bool Granted()=>previous==null ? allowed : AppendCurrent(previous);
+        bool Visible()=>previous==null ? Caret() : AppendVisible(previous);
+        bool rechecking=fromListGesture && awaitingCaret!=null;
+        if (rechecking && awaitingCaret is { } click)
+        {
+            long epoch=GestureEpoch; // matched by both WPF presses
+            bool SamePending() => GestureEpoch==epoch && ReferenceEquals(click,awaitingCaret) &&
+                !allowed && SameBinding() && click.Matches(target,rect,proof,Environment.TickCount64);
+            if (PendingAtSidebar(click))
+            {
+                DraftTrace.Mark(DraftEvent.BlinkReturn);
+                returningForCaret=click;
+                bool seen;
+                try
+                {
+                    seen=await click.RecheckFromSidebar(sidebar,SamePending,DesktopLink.GetForegroundWindow,
+                        hwnd=>RequestReturn(hwnd,-1),()=>Environment.TickCount64,()=>InspectAwaitingCaret(click),Task.Delay,returnGap);
+                }
+                finally { returningForCaret=null; }
+                if (!seen || !SamePending() || !Current())
+                {
+                    DraftTrace.Mark(DraftEvent.BlinkDenied);
+                    if (epoch==GestureEpoch) Disarm();
+                    return Block("未能在原会话确认光标，请重新点击消息输入框");
+                }
+                ConfirmCaret(click);
+            }
+            else while (SamePending() && Current())
+            {
+                ObserveAwaitingCaret(click);
+                if (awaitingCaret==null) break;
+                await Task.Delay(25);
+            }
+            if (epoch!=GestureEpoch || !allowed || awaitingCaret!=null || !SameBinding() || !Current())
+            {
+                if (epoch==GestureEpoch) Disarm();
+                return Block("未能确认原输入框光标，请重新点击消息输入框");
+            }
+        }
+        if (!Granted() || !SameBinding())
+        {
+            DraftTrace.Mark(!allowed ? DraftEvent.FillNoConsent : DraftEvent.FillBindingChanged,lastEditorAt);
+            return Block("请重新点击消息输入框并确认");
+        }
         if (!Current())
         {
-            if (!fromListGesture || !QaListGestureAllowed())
+            if (rechecking || !fromListGesture || (previous==null ? !OriginalGesture() : !Granted()))
                 return Block(GestureBlock ?? "已离开已确认的聊天窗口");
-            var editorAt = lastEditorAt;
+            var editorAt = previous?.LastVisible ?? lastEditorAt;
+            long epoch=GestureEpoch;
             if (!await ReturnFromSidebar(sidebar, bound!.Handle,
-                () => allowed && SameBinding() && WeChatQaSamples.CanReturnToBoundEditor(true,editorAt,Environment.TickCount64),
-                DesktopLink.GetForegroundWindow, hwnd => DesktopLink.SetForegroundWindow(hwnd), Task.Delay))
+                () => epoch==GestureEpoch && Granted() && SameBinding() &&
+                    WeChatQaSamples.CanReturnToBoundEditor(true,editorAt,Environment.TickCount64),
+                DesktopLink.GetForegroundWindow, hwnd => RequestReturn(hwnd,editorAt), Task.Delay,
+                previewTextOnly && !enterprise ? returnGap : null))
+            {
+                if (epoch==GestureEpoch) Disarm();
                 return Block("未能返回聊天窗口，请先点击消息输入框");
+            }
+        }
+        // Preserve the short-circuit order and never re-sample a failed check
+        // for logging. A focus loss or changed identity always aborts.
+        bool SafeNow()
+        {
+            if (!SameBinding()) { DraftTrace.Mark(DraftEvent.RecheckBinding); return false; }
+            if (!Current()) { DraftTrace.Mark(DraftEvent.RecheckForeground); return false; }
+            if (SearchActive()) { DraftTrace.Mark(DraftEvent.RecheckSearch); return false; }
+            if (!SameTitle()) { DraftTrace.Mark(DraftEvent.RecheckTitle); return false; }
+            if (!Current()) { DraftTrace.Mark(DraftEvent.RecheckForeground); return false; }
+            return true;
         }
         pendingEditorClickAt = -1; lastEditorAt = -1; // consume this attempt; every write still needs fresh on-screen evidence below
         for (int i = 0; i < 16; i++)
         {
-            if (!allowed) return Block("请重新点一下聊天消息输入框");
-            if (!SameBinding() || !Current()) return Block("聊天窗口位置或前台焦点已变化");
+            if (!Granted()) { DraftTrace.Mark(DraftEvent.FillNoConsent); return Block("请重新点一下聊天消息输入框"); }
+            if (!SameBinding()) { DraftTrace.Mark(DraftEvent.FillBindingChanged); return Block("聊天窗口位置或前台焦点已变化"); }
+            if (!Current()) { DraftTrace.Mark(DraftEvent.FillForegroundLost); return Block("聊天窗口位置或前台焦点已变化"); }
             if (enterprise && target != null && NativeWeComFocus(target.Handle,target.ProcessId) < 0)
             { await System.Threading.Tasks.Task.Delay(55); continue; }
-            if (SearchActive()) return Block("请退出搜索并点击消息输入框");
-            if (Caret())
+            if (SearchActive()) { DraftTrace.Mark(DraftEvent.FillSearch); return Block("请退出搜索并点击消息输入框"); }
+            if (Visible())
             {
-                if (!SameTitle()) return Block("会话标题已变化，请重新确认");
-                if (!Current() || SearchActive()) return Block("会话或焦点已变化，请重新确认");
+                if (!SameTitle()) { DraftTrace.Mark(DraftEvent.FillTitleChanged); return Block("会话标题已变化，请重新确认"); }
+                if (!Current()) { DraftTrace.Mark(DraftEvent.FillForegroundLost); return Block("会话或焦点已变化，请重新确认"); }
+                if (SearchActive()) { DraftTrace.Mark(DraftEvent.FillSearch); return Block("会话或焦点已变化，请重新确认"); }
                 // The caret can blink off between two observations. Only this
                 // transient condition may retry, always with fresh guards.
-                if (!Caret()) { await System.Threading.Tasks.Task.Delay(55); continue; }
+                if (!Visible()) { await System.Threading.Tasks.Task.Delay(55); continue; }
+                if (seed!=null) PrepareAppend(previous,seed);
+                if (!Granted() || !Current()) return Block("输入框或草稿已变化，请重新确认");
                 allowed = false; // one click, one attempt
-                ClipboardBlock = await paste(
-                    () => SameBinding() && Current() && !SearchActive() && SameTitle() && Current(), Caret);
+                DraftTrace.Mark(DraftEvent.FillPreflightOk);
+                ClipboardBlock = await paste(SafeNow, Visible);
                 return ClipboardBlock == null;
             }
             await System.Threading.Tasks.Task.Delay(55);
         }
         allowed = false;
+        DraftTrace.Mark(DraftEvent.FillCaretTimeout);
         return Block("未看到消息输入框光标，请点击输入框再试");
     }
 
@@ -316,6 +783,8 @@ internal sealed class WeChatDraftQa : IDisposable
     }
     [StructLayout(LayoutKind.Sequential)] internal struct Point { public int X,Y; }
     [DllImport("user32.dll")] internal static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);

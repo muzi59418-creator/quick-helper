@@ -29,8 +29,10 @@ public static class LayoutChecks
 
             var search = (TextBox)window.FindName("SearchBox");
             search.Text = searchTerm;
-            if (list.Items.Count != 1 || list.Items[0] is not Entry entry || entry.Id != expectedId)
-                throw new InvalidOperationException("列表未能按正文末尾的内容筛选。");
+            var matches = window.SearchResultsList;
+            if (!window.ShowingResults || list.Items.Count != expectedCount || matches.Items.Count != 1 ||
+                matches.Items[0] is not Entry entry || entry.Id != expectedId)
+                throw new InvalidOperationException("搜索浮层未能按正文末尾筛选，或替换了原列表。");
             search.Clear();
             if (list.Items.Count != expectedCount) throw new InvalidOperationException("清空搜索后没有恢复全列表。");
         }
@@ -151,7 +153,8 @@ public static class LayoutChecks
                 throw new InvalidOperationException("从文件转为纯文字后列表与页签没有同步。");
 
             search.Text = "底部搜索找到";
-            if (list.Items.Count != 1 || ((Entry)list.Items[0]).Id != item.Id)
+            if (!window.ShowingResults || window.SearchResultsList.Items.Count != 1 ||
+                ((Entry)window.SearchResultsList.Items[0]).Id != item.Id)
                 throw new InvalidOperationException("底部搜索未命中新保存的正文。");
         }
         finally { window.Close(); Application.Current.ShutdownMode = shutdown; }

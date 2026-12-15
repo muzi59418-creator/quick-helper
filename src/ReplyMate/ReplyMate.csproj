@@ -9,12 +9,16 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>ReplyMate</AssemblyName>
     <ApplicationIcon>Assets/quick-helper.ico</ApplicationIcon>
-    <Version>0.2.6-preview.4</Version>
+    <Version>0.2.6-preview.18</Version>
+    <AssemblyTitle>回复小精灵</AssemblyTitle>
+    <!-- Legacy update identity: already-installed clients verify this exact PE ProductName. -->
     <Product>快捷小助手</Product>
     <Description>Windows 本地话术与资料助手</Description>
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
+    <DefineConstants Condition="'$(QuickHelperDraftTrace)' == 'true'">$(DefineConstants);DRAFT_QA_TRACE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets/quick-helper.ico" />
+    <Resource Include="Assets/Themes/*.png" />
   </ItemGroup>
 </Project>

@@ -14,6 +14,7 @@ public record ImportPreview(List<ImportRow> Rows, int Duplicates, int Empty)
 {
     public List<ImportLine> Lines { get; init; } = new();
     public int Invalid { get; init; }
+    public string? GroupId { get; init; }
 }
 public record CsvColumns(int Title, int Body, int Category, int Tags, int Subcategory = -1, bool SplitCategoryPath = false);
 public static class CsvTransfer
@@ -39,12 +40,13 @@ public static class CsvTransfer
         int root = Col("一级分类","root_category"), child = Col("二级分类","subcategory");
         return new(Col("标题","title"),Col("正文","内容","body","content"),root >= 0 ? root : Col("分类","category"),Col("标签","tags"),child);
     }
-    public static ImportPreview Preview(string csv, LibraryStore store, CsvColumns? columns = null) =>
-        PreviewRows(Parse(csv.TrimStart('\uFEFF')), store, columns);
+    public static ImportPreview Preview(string csv, LibraryStore store, CsvColumns? columns = null, string? groupId = null) =>
+        PreviewRows(Parse(csv.TrimStart('\uFEFF')), store, columns, groupId: groupId);
 
     internal static ImportPreview PreviewRows(IReadOnlyList<List<string>> rows, LibraryStore store, CsvColumns? columns = null,
-        IReadOnlyList<int>? rowNumbers = null)
+        IReadOnlyList<int>? rowNumbers = null, string? groupId = null)
     {
+        RequireGroup(store.Data, groupId);
         if (rows.Count == 0) throw new InvalidDataException("表格为空。");
         var map = columns ?? DetectColumns(rows[0]);
         var indexes = new[] { map.Title,map.Body,map.Category,map.Tags,map.Subcategory };
@@ -55,11 +57,15 @@ public static class CsvTransfer
         if (map.SplitCategoryPath && map.Subcategory >= 0) throw new InvalidDataException("已选择二级分类列，无需再拆分分类文字。");
         var result = new List<ImportRow>(); var lines = new List<ImportLine>(); int duplicates = 0, empty = 0, invalid = 0;
         (string,string,string,string,string) Key(string title,string body,string root,string child,string tags) => (title,body,root,child,tags);
-        var known = new HashSet<(string,string,string,string,string)>(store.Data.Entries.Where(e => e.DeletedAt == null).Select(e => {
-            var c = store.Data.Categories.First(c => c.Id == e.CategoryId);
-            var root = c.ParentId == null ? c.Name : store.Data.Categories.First(p => p.Id == c.ParentId).Name;
-            return Key(e.Title,e.PlainText,root,c.ParentId == null ? "" : c.Name,e.Tags);
-        }));
+        var categories = store.Data.Categories.ToDictionary(c => c.Id);
+        var known = new HashSet<(string,string,string,string,string)>();
+        foreach (var e in store.Data.Entries.Where(e => e.DeletedAt == null))
+        {
+            var c = categories[e.CategoryId];
+            var root = c.ParentId == null ? c : categories[c.ParentId];
+            if (root.GroupId == groupId)
+                known.Add(Key(e.Title,e.PlainText,root.Name,c.ParentId == null ? "" : c.Name,e.Tags));
+        }
         for (int index = 1; index < rows.Count; index++)
         {
             var row = rows[index]; string Cell(int i) => i >= 0 && i < row.Count ? row[i] : "";
@@ -83,13 +89,20 @@ public static class CsvTransfer
             }
             lines.Add(new ImportLine(rowNumbers?[index] ?? index + 1,status,heading,content,child.Length == 0 ? root : root + " / " + child,tags));
         }
-        return new ImportPreview(result,duplicates,empty) { Lines = lines, Invalid = invalid };
+        return new ImportPreview(result,duplicates,empty) { Lines = lines, Invalid = invalid, GroupId = groupId };
     }
+    static void RequireGroup(Library library, string? id)
+    {
+        if (id != null && !library.Groups.Any(group => group.Id == id))
+            throw new InvalidDataException("目标分组已不存在，请重新打开导入。");
+    }
+
     public static void Import(ImportPreview preview, LibraryStore store) => store.Change(lib => {
+        RequireGroup(lib, preview.GroupId);
         foreach (var row in preview.Rows)
         {
-            var cat = lib.Categories.FirstOrDefault(c => c.ParentId == null && c.Name == row.Category);
-            if (cat == null) { cat = new Category { Name = row.Category }; lib.Categories.Add(cat); }
+            var cat = lib.Categories.FirstOrDefault(c => c.ParentId == null && c.GroupId == preview.GroupId && c.Name == row.Category);
+            if (cat == null) { cat = new Category { Name = row.Category, GroupId = preview.GroupId }; lib.Categories.Add(cat); }
             if (row.Subcategory.Length > 0)
             {
                 var child = lib.Categories.FirstOrDefault(c => c.ParentId == cat.Id && c.Name == row.Subcategory);

@@ -21,6 +21,8 @@ public static class DeliveryWorkflow
 {
     public static async Task<bool> Execute(DeliveryPort port, string? expectedText, bool send)
     {
+        if (send && string.IsNullOrWhiteSpace(expectedText))
+            throw new InvalidOperationException("只允许直接发送非空纯文字。");
         RequireTarget(port);
         await port.ActivateTarget();
         await port.Delay(180);
@@ -57,13 +59,16 @@ public static class DeliveryWorkflow
             return true;
         }
         var pasted = await port.ReadDraft();
-        if (expectedText == null || pasted == null || NormalizeDraft(pasted) != NormalizeDraft(expectedText)) throw new InvalidOperationException("未确认完整内容已填入，因此没有按发送键。请在聊天框检查。");
+        if (!ExactDraft(pasted,expectedText)) throw new InvalidOperationException("未确认完整内容已填入，因此没有按发送键。请在聊天框检查。");
         // Check after asynchronous draft reading. A foreground check before the await is insufficient.
         await RequireFocus(port,"内容已填入，但焦点变化，未自动发送。请检查聊天框。");
         if (port.HasPendingAttachments()) throw new InvalidOperationException("聊天框出现待发送附件，未自动发送。请检查聊天框。");
         port.Send();
         return true;
     }
+    // A display-only text provider can add a final line ending. Never trim that ambiguity for sending.
+    internal static bool ExactDraft(string? actual, string? expected) =>
+        actual != null && !string.IsNullOrWhiteSpace(expected) && actual.Replace("\r\n","\n") == expected.Replace("\r\n","\n");
     public static string NormalizeDraft(string text) => text.Replace("\r\n","\n").Replace('\r','\n').TrimEnd('\n');
     static void RequireTarget(DeliveryPort port)
     {

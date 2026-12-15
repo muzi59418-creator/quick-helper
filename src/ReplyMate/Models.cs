@@ -90,21 +90,24 @@ public sealed class Entry
     public DateTime? DeletedAt { get; set; }
     public List<ContentPart> Parts { get; set; } = new();
     [JsonIgnore] public string DisplayTitle => (Favorite ? "★ " : "") + Title;
+    [JsonIgnore] public bool IsNestedInList { get; set; }
     [JsonIgnore] public string CategoryDisplay { get; set; } = "";
     [JsonIgnore] public string Summary => string.Join(" · ", Parts.Select(p => p.Summary)).Replace("\r", " ").Replace("\n", " ");
-    [JsonIgnore]
-    public string ListSummary
+    [JsonIgnore] public string ListSummary => RowSummary(false);
+    [JsonIgnore] public string SearchSummary => RowSummary(true);
+    [JsonIgnore] public string SearchGlyph => Parts.Any(p => p.Kind == "file") ? "\uE723"
+        : Parts.Any(p => p.Kind == "image") ? "\uEB9F" : "\uE8A5";
+    string RowSummary(bool inlineMarkers)
     {
-        get
+        var preview = new StringBuilder(ListSummaryLimit + 1);
+        for (int index = 0; index < Parts.Count; index++)
         {
-            var preview = new StringBuilder(ListSummaryLimit + 1);
-            for (int index = 0; index < Parts.Count; index++)
-            {
-                if (index > 0 && !AppendListSummary(preview, " · ")) break;
-                if (!AppendListSummary(preview, Parts[index].Summary)) break;
-            }
-            return preview.ToString();
+            if (index > 0 && !AppendListSummary(preview, inlineMarkers ? " " : " · ")) break;
+            var part = Parts[index];
+            var caption = inlineMarkers ? part.Kind switch { "image" => "【图】", "file" => "【本地文件】", _ => part.Text } : part.Summary;
+            if (!AppendListSummary(preview, caption)) break;
         }
+        return preview.ToString();
     }
     [JsonIgnore] public string PlainText => string.Join(Environment.NewLine, Parts.Where(p => p.Kind == "text").Select(p => p.Text));
     static bool AppendListSummary(StringBuilder preview, ReadOnlySpan<char> remaining)
@@ -125,16 +128,45 @@ public sealed class Entry
     }
     public override string ToString() => DisplayTitle;
 }
-public sealed class Preferences
+internal sealed partial record ThemeOption(string Id, string Name)
 {
-    internal const string GreenTheme = "green";
-    internal const string ClayGlassTheme = "clay-glass";
-    internal static string NormalizeTheme(string? theme) => theme == ClayGlassTheme ? ClayGlassTheme : GreenTheme;
+    public override string ToString() => Name;
+}
+
+public sealed class Preferences : IJsonOnDeserializing
+{
+    internal const string ForestTheme = "forest-sprite";
+    internal const string SakuraTheme = "cherry-story";
+    internal const string WisteriaTheme = "wisteria";
+    internal const string CloudTheme = "cloud-walk";
+    internal const string AfternoonTheme = "afternoon";
+    internal const string CatTheme = "cat-diary";
+    internal const string GardenTheme = "garden-house";
+    internal const string StarryTheme = "starry-dream";
+    internal const string DefaultTheme = SakuraTheme;
+    internal static IReadOnlyList<ThemeOption> Themes { get; } = Array.AsReadOnly(new ThemeOption[] {
+        new(ForestTheme, "森林精灵"), new(SakuraTheme, "樱花物语"),
+        new(WisteriaTheme, "紫藤花语"), new(CloudTheme, "云端漫步"),
+        new(AfternoonTheme, "午后时光"), new(CatTheme, "猫咪日记"),
+        new(GardenTheme, "花间小筑"), new(StarryTheme, "星月之梦")
+    });
+
+    // Missing themes in pre-theme libraries used to mean classic green.
+    // New libraries start pink; no legacy id is offered as a second choice.
+    void IJsonOnDeserializing.OnDeserializing() => Theme = ForestTheme;
+    internal static string NormalizeTheme(string? theme) => theme switch
+    {
+        "green" or "matcha-window" => ForestTheme,
+        "sakura-clay" => SakuraTheme,
+        "clay-glass" => WisteriaTheme,
+        "retro-radio" => AfternoonTheme,
+        _ => Themes.FirstOrDefault(t => t.Id == theme)?.Id ?? ForestTheme
+    };
     public bool ShowSearchBox { get; set; } = true;
     public List<string> SearchHistory { get; set; } = new();
     public double CategoryRailHeight { get; set; } = 200;
     public string? DefaultCategoryId { get; set; }
-    public string Theme { get; set; } = GreenTheme;
+    public string Theme { get; set; } = DefaultTheme;
     public double Width { get; set; } = 390;
     public double Height { get; set; } = 760;
     public double Left { get; set; } = 100;
@@ -145,9 +177,19 @@ public sealed class Preferences
     public System.Drawing.Point? WindowPositionPixels => WindowLeftPixels is int x && WindowTopPixels is int y ? new System.Drawing.Point(x, y) : null;
     public string Side { get; set; } = "right";
     public bool AutoAttach { get; set; }
+    // Older libraries enabled the supported clients together; preserve that selection.
+    public bool AttachWeChat { get; set; } = true;
+    public bool AttachWeCom { get; set; } = true;
+    public bool AttachDingTalk { get; set; } = true;
+    // Never reinterpret the legacy, local-only DirectSend setting as external consent.
+    public bool SendToWeChatSelf { get; set; }
     public bool DirectSend { get; set; }
     public string DoubleClickAction { get; set; } = "fill";
-    public double FontSize { get; set; } = 13;
+    public double FontSize { get; set; } = 15;
+    // Older installations persisted 13 even if no size was chosen. Keep the saved
+    // value intact while allowing a later explicit choice of 13 to stick.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool ExplicitFontSize { get; set; }
+    [JsonIgnore] public double SidebarFontSize => !ExplicitFontSize && FontSize == 13 ? 15 : FontSize;
     public string ToggleHotkey { get; set; } = "Ctrl+Alt+K";
     public string SearchHotkey { get; set; } = "Ctrl+Alt+F";
 }

@@ -54,6 +54,22 @@ public static class SelfTests
             Assert(p.Rows.Count == 3 && p.Duplicates == 1 && p.Lines.Count == 4);
             CsvTransfer.Import(p,s); Assert(CsvTransfer.Preview("标题,正文,分类,标签\n同名,相同正文,甲,A",s).Duplicates == 1);
         });
+        Test("文字表格只导入当前分组且同名分类不会互相覆盖", () => {
+            var s = new LibraryStore(Path.Combine(root,"csv-group-scope"));
+            s.Change(d => d.Groups.Add(new SpeechGroup { Id = "test-company", Name = "测试公司分组" }));
+            const string csv = "标题,正文,一级分类,二级分类\n分组隔离样例,测试内容,测试一级,测试二级";
+            CsvTransfer.Import(CsvTransfer.Preview(csv,s),s);
+            var dialog = new CsvImportDialog(csv,s,"test-company");
+            var preview = dialog.Result!;
+            Assert(preview.GroupId == "test-company" && preview.Rows.Count == 1);
+            CsvTransfer.Import(preview,s);
+            var reopened = new LibraryStore(s.Root);
+            var groups = reopened.Data.Entries.Where(e=>e.Title=="分组隔离样例").Select(e =>
+                reopened.Data.Categories.Single(c=>c.Id==e.CategoryId).GroupId).ToList();
+            Assert(groups.Count == 2 && groups.Contains(null) && groups.Contains("test-company"));
+            Assert(CsvTransfer.Preview(csv,reopened,groupId:"test-company").Duplicates == 1);
+            Throws(() => CsvTransfer.Preview(csv,reopened,groupId:"missing"));
+        });
         Test("Excel 导入：首张可见工作表保留空列、富文本、原始行号和公式缓存", () => {
             var path = Path.Combine(root, "visible-sheet.xlsx");
             WriteXlsxFixture(path);
@@ -351,7 +367,14 @@ public static class SelfTests
         });
         Test("新增及修改统一彩虹色板与自定义色，保留历史颜色和标签", () => EditorRevisionChecks.ColorsAndLayout(root));
         Test("编辑框粘贴图片、拖入附件按光标分段，文本粘贴不拦截", () => EditorRevisionChecks.PasteDropAndRemove(root));
-        Test("经典绿与玻璃黏土主题同步到设置、编辑与分类窗口", () => EditorRevisionChecks.DialogThemes(root));
+        Test("纯图话术重开支持图前、图后输入和续贴，空框不入库且备份能恢复", () => EditorRevisionChecks.ImageOnly(root));
+        Test("纯图话术支持图前粘图和图间拖入、移除文件再补文字", () => EditorRevisionChecks.InsertBeforePicture(root));
+        Test("八款插画主题同步到设置、编辑、分类与导入窗口", () => EditorRevisionChecks.DialogThemes(root));
+        Test("搜索浮层保留原列表、前十条、编号、图文、显示全部、关闭与底部入口", () => SidebarChecks.SearchSheet(root));
+        Test("八款插画主题的删除弹窗与默认取消保护", () => SidebarChecks.PromptThemes(root));
+        Test("八款插画主题默认值、五个旧值迁移及手动选择重开持久化", () => ThemeChecks.PreferencesRoundTrip(root));
+        Test("八款插画主题的文字、选择、搜索及菜单对比度", ThemeChecks.Contrast);
+        Test("八款主题菜单切换、插画资源、同图对照与子窗口继承", () => ThemeChecks.Preview(root));
         Test("分组、分类与话术顺序持久化", () => QuickHelperPersistenceTests.Run(root));
         Test("修改话术复刻版的大窗和最小窗口保留图文与操作按钮", () => {
             var s=new LibraryStore(Path.Combine(root,"reference-editor-layout"));
@@ -754,8 +777,12 @@ public static class SelfTests
         });
         Test("右键首开保留同一菜单，空白处不沿用旧选择", () => LayoutChecks.CheckMenuTargets(new LibraryStore(Path.Combine(root,"row-menu"))));
         Test("工具栏增高、悬停箭头、临时反馈及分段操作不挤占列表", () => SidebarChecks.Layout(root));
-        Test("主菜单精简，主题覆盖预览，隐藏分组标签后仍可切换", () => SidebarChecks.GroupsAndMenus(root));
+        Test("主菜单精简，主题覆盖预览，菜单也可切换分组", () => SidebarChecks.GroupsAndMenus(root));
         Test("托盘图标资源及打开退出菜单（不注册到桌面）", () => SidebarChecks.Tray(root));
+        Test("检查更新：预览版数值排序、正式通道、草稿过滤及禁止降级", UpdateChecks.Versions);
+        Test("检查更新：受限重定向、断网、取消和下载长度异常", UpdateChecks.Download);
+        Test("检查更新：版本、校验值、路径、重复文件和夹带资料拦截", () => UpdateChecks.Package(root));
+        Test("检查更新：话术、设置、回收站和附件可完整还原，缺附件停止", () => UpdateChecks.Backup(root));
         Test("保存附件后正确激活页签，转为文本后可搜索新内容", () => LayoutChecks.CheckSavedEntryNavigation(new LibraryStore(Path.Combine(root,"saved-entry-view")),root));
         Test("未绑定时双击仅展开贴靠设置，不填入也不发送", () => LayoutChecks.CheckFillWithoutTarget(new LibraryStore(Path.Combine(root,"fill-unbound-layout"))));
         Test("默认侧栏及选中预览布局不越界", () => { LayoutChecks.CheckMain(store,366,700,false); LayoutChecks.CheckMain(store,366,700,true,Path.Combine(root,"main-preview.png")); });
@@ -811,6 +838,9 @@ public static class SelfTests
             });
             LayoutChecks.CheckLargeEntryList(fixture, count, unique, "test-" + (count - 1));
         });
+        Test("自用话术菜单折叠资料工具且隐藏测试会话", () => SpeechSidebarChecks.Menu(root));
+        Test("分组新增与顶部切换、窄窗口溢出、分组内分类管理", () => SpeechSidebarChecks.GroupNavigation(root));
+        Test("二级话术缩进与收展、一级直属话术及字号行高", () => SpeechSidebarChecks.Hierarchy(root));
         Test("快捷分类与下拉筛选双向同步", () => LayoutChecks.CheckCategoryRail(new LibraryStore(Path.Combine(root, "category-rail"))));
         Test("窄侧栏与低窗口布局不越界", () => { LayoutChecks.CheckMain(store,316,560,true); });
         Test("150% 副屏预留窗口边框后的 500 DIP 客户区保持底部按钮可用", () => {
@@ -821,12 +851,43 @@ public static class SelfTests
                 {
                     store.Change(d => d.Settings.FontSize = size);
                     LayoutChecks.CheckMain(store, 324, 500, true,
-                        requiredButtons: new[] { "收起", "设置", "选择窗口", "复制文字", "填入", "编辑", "新增一级分类", "管理" });
+                        requiredButtons: new[] { "最小化到系统托盘", "设置", "选择窗口", "复制文字", "填入", "编辑", "新增一级分类", "管理" });
                 }
             }
             finally { store.Change(d => d.Settings.FontSize = originalSize); }
         });
         Test("大字号布局不越界", () => { foreach (var size in new[] { 16d,18,20 }) { store.Change(d => d.Settings.FontSize = size); LayoutChecks.CheckMain(store,366,700,true); LayoutChecks.CheckMain(store,316,560,true); } store.Change(d => d.Settings.FontSize = 13); });
+        Test("窗口跟随：三软件组合、切前台层级、主动隐藏与不抢焦点", DockInteractionChecks.Follow);
+        Test("吸附总开关：图形、选择持久化、移除状态条",()=>DockInteractionChecks.Controls(root));
+        Test("二级分类：真实 WPF 展开、双击标题填入合成草稿、失焦阻断",()=>DockInteractionChecks.Nested(root));
+        Test("微信输入框：按下至光标恢复期间核对原窗口、位置、标题和时限",DraftFocusChecks.TimedProof);
+        Test("微信首次点击：仅按住原输入框至微信激活才重取凭证，原始时限不延长",()=>DraftFocusChecks.Activation(true));
+        Test("微信首次点击：松开、遮挡、拖动、换窗、重绑、过期均拒绝",()=>DraftFocusChecks.Activation(false));
+        Test("微信连续双击：只接受空白起点、唯一末尾光标及原草稿轮廓",DraftAppendChecks.Surface);
+        Test("微信连续双击：绑定、过期、焦点、选区、搜索、标题、异常和重复操作阻断",DraftAppendChecks.Guards);
+        Test("微信连续双击：WPF 直属和二级分别接续，其他操作、单击、跨行不续填",()=>DraftAppendChecks.Rows(root));
+        Test("微信双击：仅在原按下 850ms 内回原窗一次并实际复核光标",()=>DraftFocusChecks.SidebarBlink(true));
+        Test("微信双击：待确认时切窗、期限、会话、搜索、位置或凭据变化均拒绝",()=>DraftFocusChecks.SidebarBlink(false));
+#if DRAFT_QA_TRACE
+        Test("微信诊断：限标记测试目录，拒绝日常目录和旧版，只记枚举、序号和相对时长",()=>DraftTrace.CheckIsolation(root));
+#endif
+        Test("微信双击：首次点按不提示失败，一次失焦仅一个结果",()=>DraftFocusChecks.Routed(root,false));
+        Test("微信双击：合成延迟填入、去旧提示、不同话术、无重复反馈",()=>DraftFocusChecks.Routed(root,true));
+        Test("单击箭头：合成文件传输助手及身份／空草稿／附件变更阻断",()=>DockInteractionChecks.SelfArrow(root));
+        Test("话术左箭头：独立点击区域、完整正文、仅发送所点行一次", () => QuickSendChecks.Arrow(root));
+        Test("话术左箭头：列表和搜索悬停区分不可用与本地直发，不穿透、不误发", () => QuickSendChecks.Affordance(root));
+        Test("微信草稿箭头：直属、二级、搜索单次填入，跨行、失焦、状态变化均阻断",()=>QuickSendChecks.WeChatDraftArrow(root));
+        Test("话术左箭头：禁用、失焦、失效、附件、已有草稿及内容变化均拦截", QuickSendChecks.Guards);
+        Test("直接发送：不吞尾部空行，不接收空内容；普通填入零发送", () => {
+            var f = new DeliveryFixture { Replacement="测试回复\n" };
+            Throws(() => f.Deliver());
+            Assert(f.SendCount == 0 && f.Draft == "测试回复\n");
+            var blocked = new DeliveryFixture { ClipboardText=" " };
+            Throws(() => blocked.Deliver());
+            Assert(blocked.PasteCount == 0 && blocked.SendCount == 0);
+            var draft = new DeliveryFixture();
+            Assert(draft.Deliver(false) && draft.Draft == draft.ClipboardText && draft.SendCount == 0);
+        });
         Test("发送流程：空草稿只粘贴一次且只发送一次", () => { var f = new DeliveryFixture(); f.Deliver(); Assert(f.PasteCount == 1 && f.SendCount == 1 && f.Draft == ""); });
         Test("填入、发送或复制完成后，最近使用写入失败仍保留动作结果", () => {
             var library = new LibraryStore(Path.Combine(root, "used-at-save-failure"));
@@ -988,11 +1049,13 @@ public static class SelfTests
             Assert(!WeChatQaSamples.CanUsePreviewText("提示\u202e反向"));
             Assert(!WeChatQaSamples.CanUsePreviewText("测试\u0000正文"));
         });
+        Test("微信回窗：系统受理后空前台、78ms 调度延迟及重复采样不误拒",()=>DraftFocusChecks.TransientZero(true));
+        Test("微信回窗：200ms 总截止不补轮询，切窗、被拒、过期不放行",()=>DraftFocusChecks.TransientZero(false));
         Test("微信侧栏只请求一次返回，等待异步前台切换", () => {
             IntPtr sidebar = (IntPtr)12, chat = (IntPtr)23, foreground = sidebar;
             int requests = 0, waits = 0;
             var ok = WeChatDraftQa.ReturnFromSidebar(sidebar, chat, () => true, () => foreground,
-                hwnd => { Assert(hwnd == chat); requests++; },
+                hwnd => { Assert(hwnd == chat); requests++; return true; },
                 ms => { Assert(ms == 20); if (++waits == 3) foreground = chat; return System.Threading.Tasks.Task.CompletedTask; });
             Assert(ok.GetAwaiter().GetResult() && requests == 1 && waits == 3);
         });
@@ -1003,7 +1066,7 @@ public static class SelfTests
                 IntPtr foreground = reason == "before" ? other : sidebar;
                 int requests = 0, waits = 0;
                 var ok = WeChatDraftQa.ReturnFromSidebar(sidebar, chat,
-                    () => reason != "expired" || waits == 0, () => foreground, hwnd => requests++,
+                    () => reason != "expired" || waits == 0, () => foreground, hwnd => { requests++; return true; },
                     ms => {
                         waits++;
                         if (reason == "during") foreground = other;
@@ -1015,6 +1078,7 @@ public static class SelfTests
                 Assert(waits == (reason == "before" ? 0 : reason == "timeout" ? 10 : 1));
             }
         });
+        PreviewClipboardChecks.Run(Test);
         Test("微信非文字剪贴板：单行中文保留空格，等光标后只操作一次", () => {
             int waits = 0, count = 0;
             const string line = " 【验收】原样填入 ABC，完成！ ";

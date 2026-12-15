@@ -1,0 +1,151 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using G=System.Drawing;
+
+namespace ReplyMate;
+
+// Synthetic editor pixels only. The test never opens an HWND, attaches to a
+// live process, touches a clipboard or dispatches input to another application.
+internal static class DraftAppendChecks
+{
+    static readonly TargetWindow Chat=new((nint)9,42,"Weixin","synthetic","微信");
+    static readonly DesktopLink.Rect Box=new(){Left=23,Top=130,Right=817,Bottom=1042};
+    static readonly byte[] Title={1,7,4};
+    static void Check(bool ok) { if(!ok) throw new InvalidOperationException("合成续填检查失败"); }
+
+    static DraftSurface? Picture(string kind)
+    {
+        using var picture=new G.Bitmap(430,106);
+        using var brush=new G.SolidBrush(G.Color.FromArgb(6,193,96));
+        using (var g=G.Graphics.FromImage(picture))
+        {
+            g.Clear(G.Color.FromArgb(249,249,249));
+            if (kind!="empty")
+            {
+                for (int x=4;x<180;x+=8) g.FillRectangle(G.Brushes.Black,x,7,5,9);
+                if (kind=="edit") g.FillRectangle(G.Brushes.Gray,14,5,5,3);
+                if (kind=="tail") g.FillRectangle(G.Brushes.Black,207,7,5,9);
+                if (kind=="selected") g.FillRectangle(G.Brushes.SkyBlue,24,2,95,19);
+                if (kind=="two") g.FillRectangle(brush,26,2,2,19);
+            }
+            if (kind!="blink") g.FillRectangle(brush,kind=="empty" ? 2 : 182,2,kind=="wide" ? 8 : 2,19);
+        }
+        return DraftSurface.Read(picture);
+    }
+    static DraftAppend New() => new(Chat,Box,Title,6,(nint)9,new G.Rectangle(312,690,430,106),Picture("empty")!,100);
+    internal static void Surface()
+    {
+        var blank=Picture("empty");
+        var first=Picture("first");
+        Check(blank?.Blank==true && first?.Blank==false && first.Same(Picture("first")));
+        Check(!first!.Same(Picture("edit")));
+        foreach(var bad in new[]{"tail","selected","two","blink","wide"}) Check(Picture(bad)==null);
+        var item=New();
+        item.Accepted(120);
+        Check(item.Witness(null,130) && !item.Ready && item.LastVisible==-1);
+        Check(item.Witness(first,200) && !item.Ready);
+        item.Complete(null);
+        Check(item.Ready && item.Witness(null,400) && item.LastVisible==200);
+        Check(!item.Witness(Picture("edit"),520) && !item.Ready && !item.Claim());
+        item=New(); item.Accepted(100);
+        Check(!item.Witness(blank,220));
+        item=New(); item.Accepted(100);
+        Check(!item.Witness(first,951));
+    }
+    internal static void Guards()
+    {
+        var item=New(); byte[] other={1,7,5};
+        var moved=Box; moved.Top++;
+        Check(item.Valid(Chat,Box,Title,6,5100) && !item.Valid(Chat,Box,Title,6,5101));
+        Check(!item.Valid(Chat with {},Box,Title,6,200) && !item.Valid(Chat,moved,Title,6,200) &&
+            !item.Valid(Chat,Box,Title,7,200) && !item.Valid(Chat,Box,other,6,200));
+        Check(item.ConfirmSession((nint)9,Title,true,false) && !item.ConfirmSession((nint)9,Title,true,true) &&
+            !item.ConfirmSession((nint)9,other,true,false) && !item.ConfirmSession((nint)27,Title,true,false) &&
+            !item.ConfirmSession((nint)9,Title,false,false));
+        item.Complete(null);
+        Check(!item.Ready && !item.Claim());
+        foreach (var issue in new[]{WeChatQaClipboard.PartialInput,WeChatQaClipboard.UnknownInput,
+            PreviewClipboard.ChangedAfterPaste,PreviewClipboard.RestoreIssue,"不可用",null})
+        {
+            item=New(); item.Accepted(120); Check(item.Witness(Picture("first"),180));
+            item.Complete(issue);
+            Check(item.Claim()==(issue==null) && !item.Claim());
+        }
+    }
+    sealed class Synthetic : IListDraftGuard
+    {
+        internal readonly List<string> Writes=new();
+        internal DraftAppend? Ticket;
+        public bool QaListGestureAllowed()=>false; // ordinary single-click cannot append
+        public bool QaDoubleClickAllowed()=>Writes.Count==0 || Ticket?.Ready==true;
+        public bool ProtectMouseActivation()=>true;
+        public string? GestureBlock=>"合成拦截";
+        public string? ClipboardBlock=>null;
+        public string AppLabel=>"微信";
+        public bool UsedDirectInput=>false;
+        public void CancelAppend()=>Ticket?.Revoke();
+        public Task<bool> TryFill(string text,bool fromListGesture)=>throw new InvalidOperationException("错误的路由");
+        public Task<bool> TryDoubleClick(string text)
+        {
+            if (Writes.Count==0)
+            {
+                Ticket=New();
+                Ticket.Accepted(150);
+                Check(Ticket.Witness(Picture("first"),200));
+                Ticket.Complete(null);
+            }
+            else Check(Ticket!=null && Ticket.Claim() && Ticket.Witness(Picture("first"),660));
+            Writes.Add(text);
+            return Task.FromResult(true);
+        }
+    }
+    internal static void Rows(string root)
+    {
+        foreach (string mode in new[]{"direct","nested","conflict","cancel"})
+        {
+            var store=new LibraryStore(Path.Combine(root,"append-"+mode));
+            var parent=store.Data.Categories[0];
+            var child=new Category{Name="样例",ParentId=parent.Id};
+            Entry Save(string title,string text,string category,Category[] add)=>store.SaveEntry(
+                new Entry{Title=title,CategoryId=category,Parts=new(){new(){Text=text}}},add,null);
+            var direct=Save("欢迎语","您好！",parent.Id,Array.Empty<Category>());
+            var nested=Save("确认需求","想了解哪类活动？",child.Id,new[]{child});
+            var draft=new Synthetic();
+            var old=Application.Current.ShutdownMode;
+            Application.Current.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+            var w=new MainWindow(store,Chat,draft);
+            try
+            {
+                var tab=w.CategoryRail.Children.OfType<ToggleButton>().Single(b=>Equals(b.Tag,parent.Id));
+                tab.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                w.ShowSavedEntry(nested.Id);
+                var size=new Size(410,760);
+                w.RootLayout.Measure(size); w.RootLayout.Arrange(new Rect(size)); w.RootLayout.UpdateLayout();
+                ListBoxItem Row(Entry row)=>(ListBoxItem)w.EntryList.ItemContainerGenerator.ContainerFromItem(row);
+                var a=Row(mode=="nested" ? nested : direct);
+                var b=Row(mode=="nested" ? direct : nested);
+                void Press(ListBoxItem row,int count)=>DraftFocusChecks.Down(row,count);
+                Check(nested.IsNestedInList && !direct.IsNestedInList);
+                Press(a,1); Check(draft.Writes.Count==0); Press(a,2);
+                Check(draft.Writes.Count==1 && draft.Ticket?.Ready==true);
+                if (mode=="cancel")
+                    w.RootLayout.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,110,MouseButton.Left)
+                        {RoutedEvent=Mouse.PreviewMouseDownEvent});
+                if (mode=="conflict") { Press(a,1); Press(b,2); }
+                Press(b,1); Check(draft.Writes.Count==1); Press(b,2);
+                Press(b,2); Press(b,3);
+                if (mode is "conflict" or "cancel") Check(draft.Writes.Count==1);
+                else Check(draft.Writes.Count==2 && string.Concat(draft.Writes)==
+                    (mode=="nested" ? "想了解哪类活动？您好！" : "您好！想了解哪类活动？"));
+            }
+            finally { w.Close(); Application.Current.ShutdownMode=old; }
+        }
+    }
+}

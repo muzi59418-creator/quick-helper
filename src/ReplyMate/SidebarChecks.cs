@@ -40,15 +40,103 @@ internal static class SidebarChecks
         encoder.Save(file);
     }
 
-    static void WithWindow(string root, Action<MainWindow,LibraryStore> check)
+    static void WithWindow(string root, Action<MainWindow,LibraryStore> check, string? theme = null)
     {
         var store = new LibraryStore(root);
+        if (theme != null) store.Change(d => d.Settings.Theme=theme);
         var shutdown = Application.Current.ShutdownMode;
         Application.Current.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         var window = new MainWindow(store);
         try { check(window,store); }
         finally { window.Close(); Application.Current.ShutdownMode = shutdown; }
     }
+
+    internal static void SearchSheet(string root) => WithWindow(Path.Combine(root,"search-sheet"),(w,store) =>
+    {
+        string[] names = { "签到体验", "咨询", "案例合集", "套餐海报", "解决方案", "精选案例", "邀请函", "创建流程",
+            "套餐对比", "互动背景", "互动人数", "小游戏", "设备检查", "会场说明" };
+        store.Change(d => {
+            d.Entries = names.Select((s,i) => new Entry { Order=i, Title="年会"+s, CategoryId=d.Categories[0].Id,
+                TitleColor=i==1?"blue":null,
+                Parts=new() { i==3 ? new() {Kind="image",Name="海报.png",Asset="poster.png"} :
+                    i==4 ? new() {Kind="file",Name="方案.pdf",Asset="plan.pdf"} :
+                    new() {Text="请确认现场参与人数与活动开始时间。"} } }).ToList();
+            d.Entries.Add(new Entry { Title="其他内容", CategoryId=d.Categories[0].Id, Parts=new(){new(){Text="其他答复"}} });
+        });
+        w.ShowSavedEntry(store.Data.Entries[1].Id);
+        Render(w.RootLayout,Path.Combine(root,"search-before.png"),340,600);
+        var original = w.EntryList.ItemsSource;
+        var selected = w.EntryList.SelectedItem;
+        var viewport = Walk(w.EntryList).OfType<ScrollViewer>().First();
+        var offset = viewport.VerticalOffset;
+        var results = w.SearchResultsList;
+        w.SearchBox.Text = "年会";
+        Render(w.RootLayout,Path.Combine(root,"search-sheet.png"),340,600);
+        Require(w.ShowingResults && w.ActiveEntryList == results && results.Items.Count == 10 &&
+            results.Items.Cast<Entry>().SequenceEqual(store.Query("all","all","年会").Take(10)) &&
+            w.ShowAllSearchResults.Visibility == Visibility.Visible && Equals(w.ShowAllSearchResults.Content,"显示全部（14）"),
+            "浮层前十条、相关度或总数不符。");
+        Require(ReferenceEquals(original,w.EntryList.ItemsSource) && w.EntryList.Items.Count==15 &&
+            ReferenceEquals(selected,w.EntryList.SelectedItem) && viewport.VerticalOffset==offset &&
+            w.SearchResultsCard.ActualWidth>280 && w.SearchResultsCard.ActualHeight>300 &&
+            w.SearchResultsCard.TranslatePoint(new Point(0,w.SearchResultsCard.ActualHeight),w.RootLayout).Y <=
+                w.BottomSearch.TranslatePoint(new Point(0,0),w.RootLayout).Y, "搜索覆盖层改变原列表、遮住输入框或布局错误。");
+        Require(((Entry)results.Items[3]).SearchSummary=="【图】" &&
+            ((Entry)results.Items[4]).SearchSummary=="【本地文件】" &&
+            ((Entry)results.Items[3]).SearchGlyph!=((Entry)results.Items[4]).SearchGlyph, "附件类型或摘要标识错误。");
+        var row = (ListBoxItem)results.ItemContainerGenerator.ContainerFromIndex(0);
+        w.SelectEntryMenuTarget(Walk(row).OfType<TextBlock>().First());
+        w.BuildEntryMenu();
+        Require(ReferenceEquals(results.SelectedItem,results.Items[0]) && ReferenceEquals(selected,w.EntryList.SelectedItem) &&
+            results.ContextMenu.Items.OfType<MenuItem>().Any(m=>Equals(m.Header,"编辑")), "命中搜索行却操作了底层旧选择。");
+        w.SetPreviewVisible(true);
+        Require(w.PreviewTitle.Text==((Entry)results.Items[0]).Title,"预览不是实际搜索行。");
+        w.SetPreviewVisible(false);
+        w.ShowAllSearchResults.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Require(results.Items.Count==14 && ReferenceEquals(original,w.EntryList.ItemsSource), "显示全部后替换了底层列表。");
+        w.SearchBox.Text = "找不到的内容";
+        Require(results.Items.Count==0 && w.SearchEmpty.Visibility==Visibility.Visible &&
+            w.ShowAllSearchResults.Visibility==Visibility.Collapsed && results.SelectedItem==null, "空搜索仍保留旧话术或总数。");
+        w.SearchBox.Text = "年会";
+        Require(results.Items.Count==10, "新查询没有恢复前十条。");
+        w.CloseSearchResults.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Require(!w.ShowingResults && w.SearchBox.Text=="" && w.ActiveEntryList==w.EntryList &&
+            ReferenceEquals(original,w.EntryList.ItemsSource) && ReferenceEquals(selected,w.EntryList.SelectedItem) &&
+            viewport.VerticalOffset==offset, "关闭搜索未保留原分类、选择和位置。");
+        w.SearchBox.Text="年会";
+        w.SearchEye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Require(!w.ShowingResults && w.BottomSearch.Visibility==Visibility.Collapsed && results.Items.Count==0, "隐藏搜索后残留浮层。");
+        w.SearchEye.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Require(w.BottomSearch.Visibility==Visibility.Visible && Walk(w.BottomToolbar).OfType<Button>().Count(b=>b.Visibility==Visibility.Visible)==3 &&
+            Walk(w.BottomToolbar).OfType<Button>().All(b=>!Equals(b.Content,"\uE8A7")), "底部工具栏保留了多余贴靠设置键。");
+    },Preferences.WisteriaTheme);
+
+    internal static void PromptThemes(string root) => WithWindow(Path.Combine(root,"prompt-theme"),(w,store) =>
+    {
+        foreach (var option in Preferences.Themes)
+        {
+            ThemeResources.ApplyMain(w, option.Id);
+            var prompt = new ThemedPrompt(w,"删除分组「活动服务」？组内分类和话术会移回本机话术，不删除内容。","删除分组","确认删除");
+            try
+            {
+                prompt.ApplyDialogFrame();
+                prompt.ApplyTemplate();
+                var surface = (FrameworkElement)VisualTreeHelper.GetChild(prompt,0);
+                Render(surface,Path.Combine(root,"prompt-"+option.Id+".png"),362,180);
+                var buttons = Walk(surface).OfType<Button>().ToArray();
+                var cancel = buttons.Single(b=>Equals(b.Content,"取消"));
+                var confirm = buttons.Single(b=>Equals(b.Content,"确认删除"));
+                var caption = Walk(surface).OfType<DockPanel>().Single(p=>p.Name=="DialogTitleBar");
+                Require(Equals(prompt.FindResource(ThemeResources.ThemeKey),option.Id) &&
+                    Equals(caption.Background,prompt.FindResource("PanelBar")) &&
+                    Equals(confirm.Background,prompt.FindResource("PrimaryFill")) &&
+                    Equals(cancel.Background,prompt.FindResource("SelectedTabPaper")) &&
+                    cancel.IsDefault && cancel.IsCancel && !confirm.IsDefault && !confirm.IsCancel &&
+                    !prompt.DialogResult.HasValue, "删除分组的主题或取消保护错误："+option.Name);
+            }
+            finally { prompt.Close(); }
+        }
+    });
 
     internal static void Layout(string root) => WithWindow(Path.Combine(root,"sidebar-fixture"),(window,store) => {
         window.ConfirmTrialChat.Content = "确认微信草稿";
@@ -85,7 +173,7 @@ internal static class SidebarChecks
             window.NoticeText.Text.Contains("未发送",StringComparison.Ordinal), "错误提示缺失或拦截输入。");
         window.ClearActionNotice();
         Require(window.ActionNotice.Visibility == Visibility.Collapsed && window.NoticeText.Text == "", "状态未清空。");
-    });
+    }, Preferences.ForestTheme);
 
     internal static void GroupsAndMenus(string root) => WithWindow(Path.Combine(root,"sidebar-groups"),(window,store) => {
         var menu = window.BuildMainMenu();
@@ -93,7 +181,8 @@ internal static class SidebarChecks
         Require(commands.Select(i=>i.Header).SequenceEqual(new[] { "主题风格","快捷键","导入","导出","管理分类","回收站" }),
             "主菜单项目错误。");
         var green = menu.Background;
-        var clay = commands[0].Items.OfType<MenuItem>().Single(c=>Equals(c.Header,"玻璃黏土"));
+        var clay = commands[0].Items.OfType<MenuItem>().Single(c=>
+            Equals(c.Header, Preferences.Themes.Single(t=>t.Id==Preferences.WisteriaTheme).Name));
         clay.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         menu = window.BuildMainMenu();
         Render(window.RootLayout,Path.Combine(root,"sidebar-clay.png"),390,700);
@@ -114,13 +203,36 @@ internal static class SidebarChecks
         Require(window.EntryList.Items.Count == 1 && window.EntryList.Items[0] is Entry { Title:"分组测试" }, "隐藏分组标签后无法切换到分组。");
         choices[0].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         Require(window.EntryList.Items.Count == initial, "未能回到本机话术。");
-    });
+    }, Preferences.ForestTheme);
 
     internal static void Tray(string root) => WithWindow(Path.Combine(root,"sidebar-tray"),(window,store) => {
         using var icon = MainWindow.LoadTrayImage();
         using var commands = window.BuildTrayCommands();
-        Require(icon.Width >= 16 && icon.Height >= 16 && commands.Items.Count == 3 &&
-            commands.Items[0].Text == "打开快捷小助手" && commands.Items[2].Text == "退出快捷小助手",
-            "托盘没有使用完整的图标、打开与退出菜单。");
+        var about=new SettingsDialog(store,initialPage:"关于");
+        try
+        {
+            Require(!window.ShowInTaskbar && about.ShowInTaskbar,
+                "主窗口只保留系统托盘入口，设置窗口应保留任务栏入口。");
+            var content=(FrameworkElement)about.Content;
+            content.Measure(new Size(588,594));
+            content.Arrange(new Rect(0,0,588,594));
+            content.UpdateLayout();
+            Require(window.Title=="回复小精灵" && MainWindow.TrayTooltip=="回复小精灵 "+MainWindow.TrayVersion &&
+                Walk(content).OfType<TextBlock>().Any(t=>t.Text=="回复小精灵"),
+                "窗口、托盘和设置关于页应使用同一产品名称。");
+            var labels=Walk(content).OfType<TextBlock>().Where(t=>t.Text.StartsWith("版本 ",StringComparison.Ordinal)).ToArray();
+            var productVersion=System.Diagnostics.FileVersionInfo.GetVersionInfo(Environment.ProcessPath!).ProductVersion?.Split('+')[0];
+            Require(labels.Length==1 && labels[0].ActualHeight>0 && labels[0].Text==MainWindow.TrayVersionLabel &&
+                labels[0].Text=="版本 "+productVersion, "设置关于页与托盘应显示同一完整发行版本（含预览序号，不含构建后缀）。");
+        }
+        finally { about.Close(); }
+        Require(icon.Width >= 16 && icon.Height >= 16 && commands.Items.Count == 6 &&
+            commands.Items[0] is System.Windows.Forms.ToolStripLabel info &&
+            info.Text == MainWindow.TrayVersionLabel && !info.IsLink &&
+            MainWindow.TrayVersion.Length > 0 && MainWindow.TrayTooltip.Length <= 63 &&
+            MainWindow.TrayTooltip.EndsWith(MainWindow.TrayVersion,StringComparison.Ordinal) &&
+            commands.Items[2].Text == "打开回复小精灵" && commands.Items[3].Text == "检查更新" &&
+            commands.Items[5].Text == "退出回复小精灵",
+            "托盘应提供构建版本、打开、检查更新与退出菜单。");
     });
 }

@@ -18,19 +18,32 @@ LibraryStore Store(string name) => new(In(name));
 
 try
 {
-    Try("主题设置：旧资料、未知值回到经典绿；玻璃黏土可保存并切回", () =>
+    Try("主题设置：旧资料、未知值回到森林精灵；紫藤花语可保存并切回", () =>
     {
         var older = System.Text.Json.JsonSerializer.Deserialize<Preferences>("{}");
-        Need(older?.Theme == Preferences.GreenTheme, "旧资料默认主题发生变化");
-        Need(Preferences.NormalizeTheme(null) == Preferences.GreenTheme, "空主题没有回到经典绿");
+        Need(older?.Theme == Preferences.ForestTheme, "旧资料默认主题发生变化");
+        Need(Preferences.NormalizeTheme(null) == Preferences.ForestTheme, "空主题没有回到森林精灵");
         var store = Store("theme-synthetic");
-        store.Change(data => data.Settings.Theme = Preferences.ClayGlassTheme);
-        Need(Store("theme-synthetic").Data.Settings.Theme == Preferences.ClayGlassTheme, "重开未保留玻璃黏土");
+        Need(store.Data.Settings.Theme == Preferences.SakuraTheme, "新资料库未使用樱花物语");
+        Need(Preferences.Themes.Count==8, "插画主题数量有误");
+        foreach (var (oldId,newId) in new[] { ("sakura-clay","cherry-story"), ("green","forest-sprite"),
+            ("matcha-window","forest-sprite"), ("clay-glass","wisteria"), ("retro-radio","afternoon") })
+        {
+            store.Change(data=>data.Settings.Theme=oldId);
+            Need(Store("theme-synthetic").Data.Settings.Theme==newId, "旧主题未迁移：" + oldId);
+        }
+        foreach (var option in Preferences.Themes)
+        {
+            store.Change(data => data.Settings.Theme = option.Id);
+            Need(Store("theme-synthetic").Data.Settings.Theme == option.Id, "重开后主题丢失：" + option.Name);
+        }
+        store.Change(data => data.Settings.Theme = Preferences.WisteriaTheme);
+        Need(Store("theme-synthetic").Data.Settings.Theme == Preferences.WisteriaTheme, "重开未保留紫藤花语");
         store.Change(data => data.Settings.Theme = "future");
-        Need(Store("theme-synthetic").Data.Settings.Theme == Preferences.GreenTheme, "未知主题未回落");
-        store.Change(data => data.Settings.Theme = Preferences.ClayGlassTheme);
-        store.Change(data => data.Settings.Theme = Preferences.GreenTheme);
-        Need(Store("theme-synthetic").Data.Settings.Theme == Preferences.GreenTheme, "重开未保留绿主题");
+        Need(Store("theme-synthetic").Data.Settings.Theme == Preferences.ForestTheme, "未知主题未回落");
+        store.Change(data => data.Settings.Theme = Preferences.WisteriaTheme);
+        store.Change(data => data.Settings.Theme = Preferences.ForestTheme);
+        Need(Store("theme-synthetic").Data.Settings.Theme == Preferences.ForestTheme, "重开未保留绿主题");
     });
     Try("微信未识别输入框只允许复制；未绑定、企微、直接发送不得回落", () =>
     {
@@ -130,7 +143,9 @@ try
             Parts = new() { new ContentPart { Text = "原正文" } } };
         var saved = lib.SaveEntry(draft, Array.Empty<Category>(), null);
         var read = new LibraryStore(lib.Root).Data.Entries.Single(e => e.Id == saved.Id);
-        Need(read.TitleColor == "blue" && read.TitleForeground == "#1265AE" && read.PlainText == "原正文","重开数据有误");
+        // The editor now saves rainbow blue (#168BF8). Legacy detail views halve its sRGB channels.
+        Need(read.TitleColor == "blue" && ReplyTitleColors.BackgroundHex(read.TitleColor) == "#168BF8" &&
+            read.TitleForeground == "#0B457C" && read.PlainText == "原正文","重开数据有误");
         var backup = In("title-highlight.zip"); lib.Backup(backup);
         var restored = Store("title-highlight-restore"); restored.Restore(backup);
         Need(restored.Data.Entries.Single(e => e.Id == saved.Id).TitleColor == "blue","恢复未保留标题颜色");

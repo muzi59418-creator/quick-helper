@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -18,6 +19,23 @@ public partial class MainWindow
     Drawing.Icon? trayImage;
     bool shownFromTrayWhileTargetHidden;
 
+    internal static string TrayVersion { get; } = ResolveTrayVersion(typeof(MainWindow).Assembly);
+    internal static string TrayVersionLabel => "版本 " + TrayVersion;
+    internal static string TrayTooltip
+    {
+        get
+        {
+            var text = "回复小精灵 " + TrayVersion;
+            return text.Length <= 63 ? text : text[..63];
+        }
+    }
+    static string ResolveTrayVersion(Assembly assembly)
+    {
+        var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+            ?.InformationalVersion.Split('+')[0].Trim();
+        return string.IsNullOrWhiteSpace(version) ? assembly.GetName().Version?.ToString(3) ?? "未知" : version;
+    }
+
     void SetupSidebarShell()
     {
         noticeTimer.Tick += (_,_) => ClearActionNotice();
@@ -28,7 +46,7 @@ public partial class MainWindow
             {
                 trayImage = LoadTrayImage();
                 trayCommands = BuildTrayCommands();
-                tray = new Forms.NotifyIcon { Text="快捷小助手", Icon=trayImage, ContextMenuStrip=trayCommands };
+                tray = new Forms.NotifyIcon { Text=TrayTooltip, Icon=trayImage, ContextMenuStrip=trayCommands };
                 tray.MouseClick += (_,args) => {
                     if (args.Button == Forms.MouseButtons.Left) Dispatcher.InvokeAsync(ShowFromTray);
                 };
@@ -37,7 +55,7 @@ public partial class MainWindow
             catch (Exception ex) when (ex is ArgumentException or System.IO.IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
             {
                 DisposeTray();
-                ShowActionNotice("任务栏图标暂不可用，请用快捷键唤起窗口。");
+                ShowActionNotice("系统托盘图标暂不可用，主窗口将保持显示。");
             }
         };
         Closed += (_,_) => { ClearActionNotice(); DisposeTray(); };
@@ -106,13 +124,16 @@ public partial class MainWindow
     internal Forms.ContextMenuStrip BuildTrayCommands()
     {
         var commands = new Forms.ContextMenuStrip { ShowImageMargin=false };
-        commands.Items.Add("打开快捷小助手",null,(_,_) => Dispatcher.InvokeAsync(ShowFromTray));
+        commands.Items.Add(new Forms.ToolStripLabel(TrayVersionLabel) { Name="TrayVersionLabel" });
         commands.Items.Add(new Forms.ToolStripSeparator());
-        var exit = commands.Items.Add("退出快捷小助手",null,(_,_) => Dispatcher.InvokeAsync(() => {
+        commands.Items.Add("打开回复小精灵",null,(_,_) => Dispatcher.InvokeAsync(ShowFromTray));
+        var update = commands.Items.Add("检查更新",null,(_,_) => Dispatcher.InvokeAsync(CheckForUpdates));
+        commands.Items.Add(new Forms.ToolStripSeparator());
+        var exit = commands.Items.Add("退出回复小精灵",null,(_,_) => Dispatcher.InvokeAsync(() => {
             if (!busy && !modal && ActiveDialog == null && tray != null) Close();
         }));
         commands.Opening += (_,_) => {
-            exit.Enabled = !busy && !modal && ActiveDialog == null;
+            update.Enabled = exit.Enabled = !busy && !modal && ActiveDialog == null;
             commands.BackColor = TrayColor("MenuPaper");
             commands.ForeColor = TrayColor("WindowInk");
             commands.Renderer = new Forms.ToolStripProfessionalRenderer(new TrayColors(TrayColor("MenuHover"),TrayColor("MenuEdge"))) { RoundedEdges=false };
@@ -132,6 +153,21 @@ public partial class MainWindow
         public override Drawing.Color MenuItemBorder => edge;
         public override Drawing.Color MenuBorder => edge;
         public override Drawing.Color SeparatorDark => edge;
+    }
+
+    void HideWindow_Click(object sender, RoutedEventArgs e)
+    {
+        if (busy || modal || ActiveDialog != null) return;
+        StopHover();
+        SetPreviewVisible(false);
+        weChatQa?.Disarm();
+        qaGesture.Reset();
+        // An explicit hide must not be undone by the attached window watcher.
+        hiddenByTarget = false;
+        shownFromTrayWhileTargetHidden = false;
+        // Without a taskbar button, minimizing before the tray is ready would strand the window.
+        if (tray?.Visible == true) Hide();
+        else ShowActionNotice("系统托盘图标暂不可用，主窗口将保持显示。");
     }
 
     void ShowFromTray()

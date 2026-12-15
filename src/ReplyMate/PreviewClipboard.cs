@@ -1,0 +1,240 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace ReplyMate;
+
+// Paste-only path for line breaks, tabs and emoji. A single input gesture may
+// publish one UTF-16 packet; it may never emit an Enter key or retry a paste.
+internal sealed class PreviewClipboard : IDisposable
+{
+    internal const string Unsupported = "当前剪贴板格式无法完整还原，已保留。请先复制一段纯文字";
+    internal const string RestoreIssue = "未能完整还原原剪贴板，请核对剪贴板和微信草稿";
+    internal const string ChangedAfterPaste = "剪贴板已更新，已保留新内容，请核对微信草稿";
+    const string Changed = "剪贴板已变化，已保留新内容";
+    const string Busy = "剪贴板暂时不可用";
+    const string Cancel = "已取消或聊天输入框已变化";
+    const uint Unicode = 13;
+    const int MaxBytes = 4 * 1024 * 1024;
+    const string Exclude = "ExcludeClipboardContentFromMonitorProcessing";
+    const string History = "CanIncludeInClipboardHistory";
+    const string Cloud = "CanUploadToCloudClipboard";
+    static nint active;
+    internal static bool Active(nint window) => window != 0 && Interlocked.CompareExchange(ref active,0,0) == window;
+
+    readonly IDraftClipboard bus;
+    readonly Packet original = new(), temporary = new();
+    readonly HashSet<uint> allowed = new() { 1, 7, Unicode, 16 }; // ANSI, OEM, Unicode, locale
+    uint staged;
+    bool published, rollbackFailed;
+
+    PreviewClipboard(IDraftClipboard bus) => this.bus = bus;
+    public void Dispose() { original.Dispose(); temporary.Dispose(); }
+
+    sealed class Packet : IDisposable
+    {
+        readonly List<(uint Format, byte[] Bytes, DraftBlock Block)> parts = new();
+
+        internal bool Prepare(uint id, byte[] bytes, bool exact = true)
+        {
+            var block = DraftBlock.Create(bytes, exact);
+            if (block == null) { CryptographicOperations.ZeroMemory(bytes); return false; }
+            parts.Add((id, bytes, block));
+            return true;
+        }
+
+        internal bool Write(IDraftClipboard bus, bool restoring)
+        {
+            bool ok = true;
+            foreach (var (id, _, block) in parts)
+            {
+                if (block.Transfer(bus, id)) continue;
+                if (!restoring) return false;
+                // Only a failed transfer retains the handle. Make one last
+                // recovery attempt without dropping any remaining formats.
+                if (!block.Transfer(bus, id)) ok = false;
+            }
+            return ok;
+        }
+
+        internal bool Matches(IDraftClipboard bus, bool exact)
+        {
+            if (bus.Formats() is not { } ids) return false;
+            if (exact && !ids.SequenceEqual(parts.Select(p => p.Format))) return false;
+            // The OS can synthesize only these text companions here. Never
+            // overwrite unrecognized additions even if the marker survived.
+            if (!exact && ids.Any(id => id is not (1 or 7 or 16) && !parts.Any(p => p.Format == id))) return false;
+            foreach (var (id, bytes, _) in parts)
+            {
+                var read = bus.Read(id, bytes.Length + (exact ? 0 : 32));
+                if (read == null) return false;
+                try
+                {
+                    if (read.Length < bytes.Length || !read.AsSpan(0,bytes.Length).SequenceEqual(bytes) ||
+                        read.AsSpan(bytes.Length).IndexOfAnyExcept((byte)0) >= 0) return false;
+                }
+                finally { CryptographicOperations.ZeroMemory(read); }
+            }
+            return true;
+        }
+
+        public void Dispose()
+        {
+            foreach (var (_, bytes, block) in parts)
+            {
+                block.Dispose();
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+        }
+    }
+
+    bool PrepareText(string text)
+    {
+        if (!WeChatQaSamples.CanUsePreviewText(text) || text.IndexOfAny(['\ufffe','\uffff']) >= 0) return false;
+        byte[] bytes;
+        try { bytes = new UnicodeEncoding(false,false,true).GetBytes(text.ReplaceLineEndings("\r\n") + "\0"); }
+        catch (EncoderFallbackException) { return false; }
+        uint exclude = bus.Register(Exclude), history = bus.Register(History), cloud = bus.Register(Cloud);
+        foreach (var id in new[] { exclude, history, cloud, bus.Register("HTML Format"),
+            bus.Register("Rich Text Format"), bus.Register("UniformResourceLocatorW"), bus.Register("UniformResourceLocator") })
+            if (id is < 0xc000 or > 0xffff || !allowed.Add(id)) return false;
+        // Windows accepts any data for Exclude. The nonce also distinguishes
+        // this one publication from another write by our own process.
+        return temporary.Prepare(exclude, Guid.NewGuid().ToByteArray(), false) &&
+            temporary.Prepare(history, new byte[4], false) && temporary.Prepare(cloud, new byte[4], false) &&
+            temporary.Prepare(Unicode, bytes, false);
+    }
+
+    bool StillOurs => staged != 0 && bus.Owner == bus.Window && bus.Sequence == staged;
+
+    string? Stage(uint before, nint owner, Func<bool> ready)
+    {
+        if (!bus.Open()) return Busy;
+        bool cleared = false, closed;
+        try
+        {
+            if (bus.Owner != owner || bus.Sequence != before) return Changed;
+            // Reject the whole packet before requesting any data from a
+            // private, GDI, file, object or unrecognized clipboard provider.
+            var formats = bus.Formats();
+            if (formats == null || formats.Length > 16 || formats.Any(id => !allowed.Contains(id)) ||
+                (formats.Length != 0 && (owner == 0 || !formats.Contains(Unicode)))) return Unsupported;
+            int left = MaxBytes;
+            foreach (var id in formats)
+            {
+                var bytes = bus.Read(id, left);
+                if (bytes == null || bytes.Length == 0 || bytes.Length > left || !original.Prepare(id, bytes)) return Unsupported;
+                left -= bytes.Length;
+            }
+            // GetClipboardData can trigger delayed rendering. Never refresh
+            // the original authorization, even if the new data looks similar.
+            if (bus.Formats() is not { } current || !current.SequenceEqual(formats) ||
+                !ready() || bus.Owner != owner || bus.Sequence != before) return Cancel;
+            if (!bus.Empty()) return Busy;
+            cleared = true;
+            if (bus.Owner != bus.Window || !temporary.Write(bus, false) ||
+                !temporary.Matches(bus, false) || bus.Sequence == 0 || bus.Sequence == before) return Busy;
+            published = true;
+        }
+        finally
+        {
+            // A partial publication must be rolled back before unlocking.
+            try { if (cleared && !published) { rollbackFailed = true; rollbackFailed = !RestoreLocked(); } }
+            finally { closed = bus.Close(); if (published) staged = bus.Sequence; }
+        }
+        // CloseClipboard may synthesize text variants. Pin the final sequence
+        // and independently check our nonce and payload under a fresh lock.
+        if (!closed || !StillOurs || !bus.Open()) return Busy;
+        bool verified;
+        try { verified = StillOurs && temporary.Matches(bus, false) && StillOurs; }
+        finally { closed = bus.Close(); }
+        return verified && closed ? null : Busy;
+    }
+
+    bool RestoreLocked() => bus.Owner == bus.Window && (bus.Empty() || bus.Empty()) &&
+        original.Write(bus, true) && original.Matches(bus, true);
+
+    async Task<string?> Restore(bool dispatched, Func<int,Task> delay)
+    {
+        if (rollbackFailed) return RestoreIssue;
+        if (!published) return null;
+        string changed = dispatched ? ChangedAfterPaste : Changed;
+        // Wait only to restore, never to dispatch. An intervening copy wins,
+        // even one from the same process, including while waiting for the lock.
+        for (int i = 0; i < 12; ++i)
+        {
+            if (staged == 0 || bus.Sequence == 0) return RestoreIssue;
+            if (!StillOurs) return changed;
+            if (bus.Open())
+            {
+                bool closed;
+                string? result;
+                try
+                {
+                    if (!StillOurs) return changed;
+                    if (!temporary.Matches(bus, false) || !StillOurs) return RestoreIssue;
+                    result = RestoreLocked() ? null : RestoreIssue;
+                }
+                finally { closed = bus.Close(); }
+                return closed ? result : RestoreIssue;
+            }
+            if (i < 11) await delay(40 + i*30);
+        }
+        return RestoreIssue;
+    }
+
+    internal static async Task<string?> Paste(string text, IDraftClipboard bus, Func<bool> safe, Func<bool> caret,
+        Func<bool> interrupted, Action paste, Func<int,Task> delay, Func<long> clock)
+    {
+        nint window = bus.Window;
+        if (window == 0 || Interlocked.CompareExchange(ref active, window, 0) != 0) return Busy;
+        using var lease = new PreviewClipboard(bus);
+        bool dispatched = false;
+        string? issue = null;
+        try
+        {
+            long start = clock();
+            bool Current() => !interrupted() && safe() && !interrupted() && clock()-start is >= 0 and <= 850;
+            bool Ready() => Current() && caret() && Current();
+            if (!Current()) return Cancel;
+            if (!lease.PrepareText(text)) return "无法安全准备这段文字，已保留剪贴板";
+            uint before = bus.Sequence;
+            nint owner = bus.Owner;
+            if (before == 0) return Busy;
+            for (int i = 0; i < 14; ++i)
+            {
+                if (!Current() || bus.Sequence != before || bus.Owner != owner) return Cancel;
+                if (caret()) break;
+                if (i == 13) return "未看到微信消息输入框光标";
+                await delay(45);
+            }
+            issue = lease.Stage(before, owner, Ready);
+            if (issue == null)
+            {
+                if (!Ready() || !lease.StillOurs) issue = Cancel;
+                else
+                {
+                    dispatched = true;
+                    try { paste(); }
+                    finally { await delay(450); } // also allow a partial OS batch to settle
+                    if (!safe()) issue = WeChatQaClipboard.UnknownInput;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ExternalException or System.Security.SecurityException)
+        { issue = dispatched ? WeChatQaClipboard.UnknownInput : Busy; }
+        finally
+        {
+            try { issue = await lease.Restore(dispatched, delay) ?? issue; }
+            catch (Exception ex) when (ex is InvalidOperationException or ExternalException or System.Security.SecurityException)
+            { issue = RestoreIssue; }
+            finally { Interlocked.Exchange(ref active, 0); }
+        }
+        return issue;
+    }
+}

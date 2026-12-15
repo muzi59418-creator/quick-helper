@@ -14,10 +14,20 @@ internal static class WeChatQaClipboard
             ? WriteAndPaste(() => Clipboard.SetText(text), stillSafe, hasCaret)
             : Task.FromResult<string?>("测试文字未核对");
 
-    internal static Task<string?> PastePreviewText(string text, Func<bool> stillSafe, Func<bool> hasCaret, Action usedDirectInput) =>
-        WeChatQaSamples.CanUsePreviewText(text)
-            ? WriteAndPaste(() => Clipboard.SetText(text), stillSafe, hasCaret, text, usedDirectInput)
-            : Task.FromResult<string?>("话术文字格式不支持自动填入");
+    internal static Task<string?> PastePreviewText(string text, nint sidebar,
+        Func<bool> stillSafe, Func<bool> hasCaret, Action usedDirectInput, Action? accepted=null, Action? abandon=null)
+    {
+        if (!WeChatQaSamples.CanUsePreviewText(text)) return Task.FromResult<string?>("话术文字格式不支持自动填入");
+        if (CanTypePreviewLine(text))
+            return WriteAndPaste(() => Clipboard.SetText(text), stillSafe, hasCaret, text, usedDirectInput,accepted,abandon);
+        // Never type separators as keys. Esc, Enter or held modifiers cancel before dispatch.
+        return PreviewClipboard.Paste(text, new WinDraftClipboard(sidebar), stillSafe, hasCaret,
+            () => ModifierHeld() || DesktopLink.KeyDown(0x1b) || DesktopLink.KeyDown(0x0d),
+            () => { DesktopLink.PasteQaText(); accepted?.Invoke(); }, Task.Delay, () => Environment.TickCount64);
+    }
+
+    internal static bool Unconfirmed(string? issue) => issue is PartialInput or UnknownInput or
+        PreviewClipboard.RestoreIssue or PreviewClipboard.ChangedAfterPaste;
 
     internal static Task<string?> PasteAttachment(DataObject data, Func<bool> stillSafe, Func<bool> hasCaret) =>
         WriteAndPaste(() => Clipboard.SetDataObject(data,true),stillSafe,hasCaret);
@@ -31,6 +41,7 @@ internal static class WeChatQaClipboard
     static bool ModifierHeld() => DesktopLink.KeyDown(0x10) || DesktopLink.KeyDown(0x11) ||
         DesktopLink.KeyDown(0x12) || DesktopLink.KeyDown(0x5b) || DesktopLink.KeyDown(0x5c);
 
+    internal const string UnknownInput = "未能确认是否填入，请先查看草稿";
     internal const string PartialInput = "未完整输入，请先核对微信草稿";
     internal static async Task<string?> TypeWithRichClipboard(string? text, Func<bool> safe,
         Func<bool> hasCaret, Func<bool> modifierHeld, Func<string,uint> type, Func<int,Task> delay)
@@ -54,9 +65,10 @@ internal static class WeChatQaClipboard
     }
 
     static async Task<string?> WriteAndPaste(Action stage, Func<bool> stillSafe, Func<bool> hasCaret,
-        string? previewText = null, Action? usedDirectInput = null)
+        string? previewText = null, Action? usedDirectInput = null, Action? accepted=null, Action? abandon=null)
     {
         if (!stillSafe()) return "测试会话未核对";
+        bool dispatchStarted = false;
         uint? ownSequence = null;
         bool hadText = false;
         string oldText = "";
@@ -79,7 +91,7 @@ internal static class WeChatQaClipboard
                     var issue = await TypeWithRichClipboard(previewText,
                         () => stillSafe() && before != 0 && before == ClipboardAccess.GetClipboardSequenceNumber(),
                         hasCaret, ModifierHeld, DesktopLink.TypePreviewLine, Task.Delay);
-                    if (issue == null) usedDirectInput?.Invoke();
+                    if (issue == null) { usedDirectInput?.Invoke(); accepted?.Invoke(); }
                     return issue;
                 }
                 hadText = formats.Length != 0;
@@ -112,7 +124,9 @@ internal static class WeChatQaClipboard
                     if (!stillSafe() || ClipboardAccess.GetClipboardSequenceNumber() != pasted)
                         return "写入前复核未通过";
                     if (previewText != null && ModifierHeld()) return "请松开组合键再试";
+                    dispatchStarted = true;
                     DesktopLink.PasteQaText();
+                    accepted?.Invoke();
                     await Task.Delay(450);
                     return null;
                 }
@@ -122,7 +136,8 @@ internal static class WeChatQaClipboard
         }
         catch (Exception e) when (e is COMException or InvalidOperationException or System.Security.SecurityException)
         {
-            return "系统剪贴板或输入忙";
+            // A rejected or partial OS batch is not proof that the draft stayed empty.
+            return dispatchStarted ? UnknownInput : "系统剪贴板或输入忙";
         }
         finally
         {
@@ -131,12 +146,12 @@ internal static class WeChatQaClipboard
                 {
                     await ClipboardAccess.Write(() =>
                     {
-                        if (ClipboardAccess.GetClipboardSequenceNumber() != s) return;
+                        if (ClipboardAccess.GetClipboardSequenceNumber() != s) { abandon?.Invoke(); return; }
                         if (hadText && oldText.Length > 0) Clipboard.SetText(oldText);
                         else Clipboard.Clear();
                     });
                 }
-                catch (Exception e) when (e is COMException or InvalidOperationException or System.Security.SecurityException) { }
+                catch (Exception e) when (e is COMException or InvalidOperationException or System.Security.SecurityException) { abandon?.Invoke(); }
         }
     }
 }

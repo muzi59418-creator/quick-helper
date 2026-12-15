@@ -13,9 +13,9 @@ public static class Ui
 {
     public static Button Button(string label, Action action, bool primary = false) { var b = new Button { Content = label }; if (primary) b.SetResourceReference(FrameworkElement.StyleProperty, "PrimaryButton"); b.Click += (_, _) => action(); return b; }
     public static TextBlock Label(string text) => new() { Text = text, Margin = new Thickness(4,10,4,4), TextWrapping = TextWrapping.Wrap };
-    public static void Error(Window owner, Exception ex) => MessageBox.Show(owner, ex.Message, "操作未完成", MessageBoxButton.OK, MessageBoxImage.Information);
+    public static void Error(Window owner, Exception ex) => ThemedPrompt.Notify(owner, ex.Message, "操作未完成");
 }
-public class AppDialog : Window
+public partial class AppDialog : Window
 {
     public AppDialog(string? theme = null)
     {
@@ -24,28 +24,34 @@ public class AppDialog : Window
             Source = new Uri("/ReplyMate;component/DialogPalette.xaml",UriKind.Relative)
         });
         // Secondary dialogs created without a store inherit the running main window's theme.
-        if (theme == null && Application.Current?.MainWindow?.TryFindResource("ClayRadius") is CornerRadius radius && radius.TopLeft > 1)
-            theme = Preferences.ClayGlassTheme;
+        theme ??= Application.Current?.MainWindow?.TryFindResource(ThemeResources.ThemeKey) as string
+            ?? Preferences.DefaultTheme;
         ThemeResources.ApplyMain(this, theme);
-        Background = Tone("RootPaper");
-        Foreground = Tone("WindowInk");
+        SetResourceReference(BackgroundProperty,"RootPaper");
+        SetResourceReference(ForegroundProperty,"WindowInk");
     }
     protected Brush Tone(string key) => ThemeResources.BrushFor(this,key);
 }
 public sealed class TargetDialog : AppDialog
 {
     readonly ListBox list = new() { MinHeight = 200 };
-    readonly CheckBox all = new() { Content = "显示其他窗口（仅用于吸附，不保证快捷填入）", Margin = new Thickness(5,12,5,6) };
+    readonly Preferences preferences;
     public TargetWindow? Selected => list.SelectedItem as TargetWindow;
-    public TargetDialog()
+    public TargetDialog(Preferences? options = null)
     {
+        preferences=options ?? new Preferences();
         Title = "选择吸附窗口"; Width = 560; Height = 430; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var panel = new DockPanel { Margin = new Thickness(18) }; Content = panel;
-        var top = new StackPanel(); top.Children.Add(Ui.Label("先打开微信、企业微信或钉钉，选择要跟随的窗口。")); top.Children.Add(all); DockPanel.SetDock(top, Dock.Top); panel.Children.Add(top);
+        var top = new StackPanel(); top.Children.Add(Ui.Label("这里只显示吸附设置中已勾选的软件。请先打开聊天窗口，再点刷新。")); DockPanel.SetDock(top, Dock.Top); panel.Children.Add(top);
         var bottom = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right }; bottom.Children.Add(Ui.Button("刷新", Reload)); bottom.Children.Add(Ui.Button("取消", () => DialogResult = false)); bottom.Children.Add(Ui.Button("吸附到此窗口", () => { if (Selected != null) DialogResult = true; }, true)); DockPanel.SetDock(bottom,Dock.Bottom); panel.Children.Add(bottom); panel.Children.Add(list);
-        all.Checked += (_, _) => Reload(); all.Unchecked += (_, _) => Reload(); Reload();
+        Reload();
     }
-    void Reload() { list.ItemsSource = DesktopLink.Windows(all.IsChecked == true); if (list.Items.Count > 0) list.SelectedIndex = 0; }
+    void Reload()
+    {
+        list.ItemsSource = DesktopLink.Windows().Where(chat=>DockOptions.Selected(preferences,chat) ||
+            DesktopLink.LocalChat(chat)!=null).ToArray();
+        if (list.Items.Count > 0) list.SelectedIndex = 0;
+    }
 }
 public sealed class EntryEditor : AppDialog
 {
@@ -63,7 +69,10 @@ public sealed class EntryEditor : AppDialog
     };
     readonly List<(Button Button, string Id)> colorButtons = new();
     readonly List<TextBox> bodyInputs = new();
+    // Empty image-adjacent inputs belong to the view, not the stored speech.
+    readonly List<(ContentPart Part, string? Hint)> editorParts = new();
     readonly List<Category> pendingCategories = new();
+    readonly string? editorGroupId;
     readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,5), Visibility = Visibility.Collapsed };
     Entry draft;
     TextBox? lastBody;
@@ -77,6 +86,7 @@ public sealed class EntryEditor : AppDialog
         this.store = store; isNew = entry == null; this.insertAfterId = insertAfterId;
         editorAssets = new EditorAssets(store);
         draft = entry != null ? LibraryStore.Clone(entry) : new Entry { CategoryId = cat, Parts = new() { new ContentPart() } };
+        editorGroupId = store.Data.Categories.FirstOrDefault(c => c.Id == draft.CategoryId)?.GroupId;
         Width = isNew ? 602 : 600; Height = 620; MinWidth = isNew ? 480 : 560; MinHeight = isNew ? 510 : 450;
         Title = isNew ? "新增话术" : "修改话术内容";
         WindowStyle = WindowStyle.None; WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -86,8 +96,7 @@ public sealed class EntryEditor : AppDialog
         Closing += (_, e) =>
         {
             if (!committed && Signature() != initial &&
-                MessageBox.Show(this, "还有未保存的修改。放弃这些修改吗？", "未保存的内容",
-                    MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                !ThemedPrompt.Confirm(this, "还有未保存的修改。放弃这些修改吗？", "未保存的内容", "放弃修改"))
                 e.Cancel = true;
         };
         Closed += (_, _) => editorAssets.FinishDraft();
@@ -129,7 +138,7 @@ public sealed class EntryEditor : AppDialog
 
     void ShowError(string reason)
     {
-        status.Foreground = Brushes.Firebrick;
+        status.Foreground = Tone("ErrorInk");
         status.Text = reason;
         status.Visibility = string.IsNullOrEmpty(reason) ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -351,7 +360,7 @@ public sealed class EntryEditor : AppDialog
         return row;
     }
 
-    List<Category> Categories() => store.Data.Categories.Concat(pendingCategories).ToList();
+    List<Category> Categories() => store.Data.Categories.Where(c=>c.GroupId==editorGroupId).Concat(pendingCategories).ToList();
 
     void ReloadCategories()
     {
@@ -378,6 +387,7 @@ public sealed class EntryEditor : AppDialog
         Sync();
         var dialog = new NewCategoryDialog(Categories()) { Owner = this };
         if (dialog.ShowDialog() != true || dialog.Result == null) return;
+        dialog.Result.GroupId = editorGroupId;
         pendingCategories.Add(dialog.Result); draft.CategoryId = dialog.Result.Id; ReloadCategories();
     }
 
@@ -402,12 +412,14 @@ public sealed class EntryEditor : AppDialog
 
     string Signature() { Sync(); return System.Text.Json.JsonSerializer.Serialize(new { draft, pendingCategories }); }
 
-    void Sync()
+    void Sync(ContentPart? insertionAnchor = null)
     {
         draft.Title = title.Text;
         // Tags and favorite flags are legacy metadata, not editable controls. Preserve the clone's values.
         if (isNew) draft.CategoryId = (minor.SelectedValue is string sub && sub.Length > 0 ? sub : major.SelectedValue as string) ?? draft.CategoryId;
         foreach (var box in bodyInputs) if (box.Tag is ContentPart p) p.Text = box.Text;
+        draft.Parts = editorParts.Where(x => x.Hint == null || x.Part == insertionAnchor || !string.IsNullOrWhiteSpace(x.Part.Text))
+            .Select(x => x.Part).ToList();
     }
 
     bool PasteFromClipboard(TextBox body)
@@ -437,7 +449,7 @@ public sealed class EntryEditor : AppDialog
         }
         else if (data.GetDataPresent(DataFormats.Bitmap)) bitmap = data.GetData(DataFormats.Bitmap) as System.Windows.Media.Imaging.BitmapSource;
         if (bitmap == null) return false;
-        lastBody = body; Sync(); ShowError("");
+        lastBody = body; ShowError("");
         InsertAttachments(new[] { editorAssets.AddImage(bitmap) });
         return true;
     }
@@ -461,6 +473,12 @@ public sealed class EntryEditor : AppDialog
 
     TextBox AddBodySection()
     {
+        if (editorParts.LastOrDefault() is { Hint: not null, Part: var tail } &&
+            bodyInputs.LastOrDefault() is TextBox trailing && trailing.Tag == tail && trailing.Text.Length == 0)
+        {
+            trailing.BringIntoView();
+            return lastBody = trailing;
+        }
         Sync(); draft.Parts.Add(new ContentPart()); RenderParts();
         composeScroll.ScrollToBottom();
         return lastBody = bodyInputs[^1];
@@ -468,7 +486,8 @@ public sealed class EntryEditor : AppDialog
 
     internal void InsertInline(string value)
     {
-        var box = lastBody ?? bodyInputs.FirstOrDefault() ?? AddBodySection();
+        var firstText = editorParts.FirstOrDefault(x => x.Hint == null && x.Part.Kind == "text").Part;
+        var box = lastBody ?? bodyInputs.FirstOrDefault(b => b.Tag == firstText) ?? bodyInputs.LastOrDefault() ?? AddBodySection();
         var start = box.SelectionStart;
         box.SelectedText = value;
         box.Select(start + value.Length,0);
@@ -478,18 +497,40 @@ public sealed class EntryEditor : AppDialog
     void RenderParts()
     {
         parts.Children.Clear(); bodyInputs.Clear(); lastBody = null;
-        foreach (var p in draft.Parts)
+        editorParts.Clear();
+        // Restore the same editable gaps a freshly pasted image has, including before
+        // the first picture and between consecutive pictures. Existing text wins.
+        static string? ImageHint(bool before, bool after) => (before, after) switch {
+            (true, true) => "在两张图片之间输入文字（选填）",
+            (true, false) => "在图片后输入文字（选填）",
+            (false, true) => "在图片前输入文字（选填）",
+            _ => null
+        };
+        for (int i = 0; i < draft.Parts.Count; i++)
+        {
+            var part = draft.Parts[i];
+            bool previousImage = i > 0 && draft.Parts[i-1].Kind == "image";
+            if (part.Kind == "image" && (i == 0 || previousImage))
+                editorParts.Add((new ContentPart(), ImageHint(previousImage,true)));
+            bool nextImage = i+1 < draft.Parts.Count && draft.Parts[i+1].Kind == "image";
+            editorParts.Add((part, part is { Kind:"text", Text.Length:0 } ? ImageHint(previousImage,nextImage) : null));
+        }
+        if (draft.Parts.LastOrDefault()?.Kind == "image")
+            editorParts.Add((new ContentPart(), ImageHint(true,false)));
+        foreach (var (p, imageHint) in editorParts)
         {
             var border = new Border
             {
                 Background = Tone("SelectedTabPaper"), BorderBrush = Tone("PreviewEdge"), BorderThickness = new Thickness(1),
                 CornerRadius = (CornerRadius)FindResource("ClayRadius"), Margin = new Thickness(0,parts.Children.Count == 0 ? 0 : 8,0,0),
-                Padding = new Thickness(7,8,7,8), MinHeight = 58, Tag = p.Kind
+                Padding = new Thickness(7,8,7,8), MinHeight = imageHint == null ? 58 : 46, Tag = p.Kind
             };
             var row = new DockPanel(); border.Child = row; parts.Children.Add(border);
-            string icon = p.Kind == "text" ? "\uE8A5" : p.Kind == "image" ? "\uEB9F" : "\uE723";
-            var hint = new TextBlock { Text = icon, FontFamily = new FontFamily("Segoe MDL2 Assets"),
-                Width = 21, Foreground = Tone("MutedInk"), FontSize = 13, Margin = new Thickness(0,5,0,0) };
+            FrameworkElement hint = p.Kind == "text"
+                ? new System.Windows.Shapes.Path { Data=(Geometry)FindResource("ReplyPageIcon"), Stroke=Tone("MutedInk"), StrokeLineJoin=PenLineJoin.Round,
+                    Width=21, Height=15, VerticalAlignment=VerticalAlignment.Top, Margin=new Thickness(0,4,0,0) }
+                : new TextBlock { Text=p.Kind=="image" ? "\uEB9F" : "\uE723", FontFamily=new FontFamily("Segoe MDL2 Assets"),
+                    Width=21, Foreground=Tone("MutedInk"), FontSize=13, Margin=new Thickness(0,5,0,0) };
             DockPanel.SetDock(hint,Dock.Left); row.Children.Add(hint);
             void Remove()
             {
@@ -506,18 +547,35 @@ public sealed class EntryEditor : AppDialog
             DockPanel.SetDock(remove,Dock.Right); row.Children.Add(remove);
 
             var menu = EditorMenu();
-            void Item(string name, Action action) { var item = new MenuItem { Header = name }; item.Click += (_,_) => action(); menu.Items.Add(item); }
+            MenuItem Item(string name, Action action)
+            {
+                var item = new MenuItem { Header = name };
+                item.Click += (_,_) => action();
+                menu.Items.Add(item);
+                return item;
+            }
             if (p.Kind == "text")
             {
                 var box = new TextBox { Text = p.Text, Tag = p, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
                     Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(0,1,0,2),
                     Margin = new Thickness(0), FontSize = 14, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
-                LabelControl(box, "话术内容"); bodyInputs.Add(box);
+                LabelControl(box, imageHint ?? "话术内容"); bodyInputs.Add(box);
                 box.GotKeyboardFocus += (_,_) => lastBody = box;
+                box.IsKeyboardFocusWithinChanged += (_,_) =>
+                    border.BorderBrush = Tone(box.IsKeyboardFocusWithin ? "SelectedTabInk" : "PreviewEdge");
+                border.MouseLeftButtonDown += (_,e) =>
+                {
+                    if (box.IsMouseOver || remove.IsMouseOver || !box.Focus()) return;
+                    e.Handled = true;
+                };
                 var field = new Grid(); field.Children.Add(box);
-                var prompt = new TextBlock { Text = "请输入话术", Foreground = Tone("MutedInk"), Opacity = .76,
+                var prompt = new TextBlock { Text = imageHint ?? "请输入话术", Foreground = Tone("MutedInk"),
                     Margin = new Thickness(0,2,0,0), IsHitTestVisible = false };
-                void UpdatePrompt() => prompt.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                void UpdatePrompt()
+                {
+                    prompt.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+                    if (imageHint != null) remove.Visibility = box.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+                }
                 box.TextChanged += (_,_) => UpdatePrompt(); UpdatePrompt(); field.Children.Add(prompt);
                 menu.Items.Add(new MenuItem { Header = "剪切", Command = ApplicationCommands.Cut, CommandTarget = box });
                 menu.Items.Add(new MenuItem { Header = "复制", Command = ApplicationCommands.Copy, CommandTarget = box });
@@ -540,7 +598,12 @@ public sealed class EntryEditor : AppDialog
                 row.Children.Add(new TextBlock { Text = p.Name, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
                 Item("替换文件", () => ReplaceAsset(p));
             }
-            Item("上移", () => Move(p,-1)); Item("下移", () => Move(p,1)); Item("移除这一段", Remove);
+            var up = Item("上移", () => Move(p,-1));
+            var down = Item("下移", () => Move(p,1));
+            var delete = Item("移除这一段", Remove);
+            if (imageHint != null)
+                foreach (var item in new[] { up, down, delete })
+                    item.SetBinding(VisibilityProperty, new System.Windows.Data.Binding(nameof(Visibility)) { Source=remove });
             border.ContextMenu = menu;
         }
     }
@@ -548,7 +611,7 @@ public sealed class EntryEditor : AppDialog
     void Move(ContentPart p, int delta)
     {
         Sync(); var i = draft.Parts.IndexOf(p); var next = i + delta;
-        if (next >= 0 && next < draft.Parts.Count) { draft.Parts.RemoveAt(i); draft.Parts.Insert(next,p); RenderParts(); }
+        if (i >= 0 && next >= 0 && next < draft.Parts.Count) { draft.Parts.RemoveAt(i); draft.Parts.Insert(next,p); RenderParts(); }
     }
 
     static string FileFilter(string kind) => kind == "image" ? "图片|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff" : "所有文件|*.*";
@@ -561,6 +624,9 @@ public sealed class EntryEditor : AppDialog
     void InsertAttachments(IReadOnlyList<ContentPart> attachments)
     {
         if (attachments.Count == 0) return;
+        // Retain an empty slot for this insertion only so pasting before the first
+        // image doesn't silently append at the end.
+        Sync(lastBody?.Tag as ContentPart);
         int index = draft.Parts.Count;
         if (lastBody?.Tag is ContentPart active && draft.Parts.Contains(active))
         {
@@ -585,7 +651,7 @@ public sealed class EntryEditor : AppDialog
 
     void ImportFiles(IEnumerable<string> paths, string? forcedKind = null)
     {
-        Sync(); ShowError("");
+        ShowError("");
         var imported = new List<ContentPart>();
         foreach (var path in paths)
         {
@@ -668,13 +734,15 @@ public sealed class CategoryDialog : AppDialog
     readonly TextBox name = new();
     readonly ComboBox parent = new() { DisplayMemberPath = "Name", SelectedValuePath = "Id" };
     readonly Button saveChanges, deleteCategory;
-    public CategoryDialog(LibraryStore store) : base(store.Data.Settings.Theme)
+    readonly string? groupId;
+    public CategoryDialog(LibraryStore store, string? groupId = null) : base(store.Data.Settings.Theme)
     {
+        this.groupId = groupId;
         this.store = store; Title = "管理分类"; Width = 470; Height = 530; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var root = new DockPanel { Margin = new Thickness(18) }; Content = root;
         var bottom = new StackPanel(); DockPanel.SetDock(bottom,Dock.Bottom); root.Children.Add(bottom); bottom.Children.Add(Ui.Label("名称")); bottom.Children.Add(name); bottom.Children.Add(Ui.Label("上级分类（最多两级）")); bottom.Children.Add(parent);
         var buttons = new WrapPanel(); bottom.Children.Add(buttons);
-        buttons.Children.Add(Ui.Button("新建", () => Act(() => { var value = CleanName(); var c = new Category { Name = value, ParentId = parent.SelectedValue as string == "none" ? null : parent.SelectedValue as string }; store.Change(d => d.Categories.Add(c)); Reload(c.Id); })));
+        buttons.Children.Add(Ui.Button("新建", () => Act(() => { var value = CleanName(); var c = new Category { Name = value, GroupId = groupId, ParentId = parent.SelectedValue as string == "none" ? null : parent.SelectedValue as string }; store.Change(d => d.Categories.Add(c)); Reload(c.Id); })));
         saveChanges = Ui.Button("保存修改", () => Act(() => { var id = list.SelectedValue as string; if (id == null) return; var value = CleanName(); store.Change(d => { var c = d.Categories.First(x => x.Id == id); c.Name = value; c.ParentId = parent.SelectedValue as string == "none" ? null : parent.SelectedValue as string; }); Reload(id); }));
         buttons.Children.Add(saveChanges);
         deleteCategory = Ui.Button("删除空分类", () => Act(() =>
@@ -683,8 +751,7 @@ public sealed class CategoryDialog : AppDialog
             if (id == null) return;
             var category = store.Data.Categories.FirstOrDefault(c => c.Id == id);
             if (category == null) return;
-            var answer = MessageBox.Show(this, $"确定删除空分类“{store.CategoryName(id)}”吗？此操作不能撤销。", "删除分类", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
-            if (answer != MessageBoxResult.Yes) return;
+            if (!ThemedPrompt.Confirm(this, $"确定删除空分类“{store.CategoryName(id)}”吗？此操作不能撤销。", "删除分类", "确认删除")) return;
             store.DeleteEmptyCategory(id);
             Reload();
         }));
@@ -704,9 +771,10 @@ public sealed class CategoryDialog : AppDialog
     void Reload(string? selectedId = null)
     {
         var roots = new List<Category> { new() { Id = "none", Name = "无（一级分类）" } };
-        roots.AddRange(store.Data.Categories.Where(c => c.ParentId == null));
+        var categories = store.Data.Categories.Where(c => c.GroupId == groupId).ToList();
+        roots.AddRange(categories.Where(c => c.ParentId == null));
         parent.ItemsSource = roots;
-        list.ItemsSource = store.Data.Categories.Select(c => new Category { Id = c.Id, Name = store.CategoryName(c.Id) }).ToList();
+        list.ItemsSource = categories.Select(c => new Category { Id = c.Id, Name = store.CategoryName(c.Id) }).ToList();
         list.SelectedValue = selectedId;
         UpdateSelection();
         if (list.SelectedItem != null) list.ScrollIntoView(list.SelectedItem);
@@ -730,7 +798,7 @@ public sealed class SettingsDialog : AppDialog
         DockPanel.SetDock(title,Dock.Top); root.Children.Add(title);
         foreach (var (glyph,name,action) in new (string,string,Action)[] { ("×","关闭",Close), ("−","最小化",()=>WindowState=WindowState.Minimized) })
         {
-            var button = new Button { Content=glyph, Background=bar, Foreground=barInk, BorderThickness=new Thickness(0), Padding=new Thickness(0), Margin=new Thickness(0), Width=25 };
+            var button = new Button { Content=glyph, Background=Brushes.Transparent, Foreground=barInk, BorderThickness=new Thickness(0), Padding=new Thickness(0), Margin=new Thickness(0), Width=25 };
             System.Windows.Shell.WindowChrome.SetIsHitTestVisibleInChrome(button,true);
             System.Windows.Automation.AutomationProperties.SetName(button,name);
             button.Click += (_,_)=>action(); DockPanel.SetDock(button,Dock.Right); title.Children.Add(button);
@@ -783,10 +851,13 @@ public sealed class SettingsDialog : AppDialog
         var click=new ComboBox { ItemsSource=new[]{"仅预览","复制文字","填入聊天框（不发送）"}, SelectedIndex=Array.IndexOf(clickValues,s.DoubleClickAction) };
         Field(common,"双击话术时",click);
         var send=new CheckBox { Content="开启直接发送（仅限已验收的本地测试会话）", IsChecked=s.DirectSend, Margin=new Thickness(4,14,4,4) };
-        common.Children.Add(send); common.Children.Add(Ui.Label("微信、企业微信、钉钉请先填入草稿并核对，再手动发送。"));
+        common.Children.Add(send);
+        common.Children.Add(Ui.Label("微信：选择“填入聊天框（不发送）”并开启微信吸附。先点微信输入框，再单击左箭头或双击纯文字话术，只填入草稿，需手动发送。"));
         var ui=Page("界面设置");
-        var theme=new ComboBox { ItemsSource=new[]{"经典绿（默认）","玻璃黏土 · 奶莓薄荷"}, SelectedIndex=Preferences.NormalizeTheme(s.Theme)==Preferences.ClayGlassTheme ? 1 : 0 };
-        var font=new ComboBox { ItemsSource=new double[]{12,13,14,16,18,20}, SelectedItem=s.FontSize };
+        var theme=new ComboBox { ItemsSource=Preferences.Themes, SelectedValuePath=nameof(ThemeOption.Id),
+            ItemTemplate=(DataTemplate)FindResource("ThemePickerItem"), SelectedValue=Preferences.NormalizeTheme(s.Theme) };
+        TextSearch.SetTextPath(theme,nameof(ThemeOption.Name));
+        var font=new ComboBox { ItemsSource=new double[]{12,13,14,15,16,18,20}, SelectedItem=s.SidebarFontSize };
         Field(ui,"界面主题",theme); Field(ui,"正文与输入字号",font);
         var showSearch = new CheckBox { Content="显示底部搜索框", IsChecked=s.ShowSearchBox, Margin=new Thickness(4,12,4,4) };
         ui.Children.Add(showSearch);
@@ -797,6 +868,11 @@ public sealed class SettingsDialog : AppDialog
         Field(attach,"优先吸附位置（空间不够时自动换边）",side);
         var follow=new CheckBox { Content="自动跟随聊天软件", IsChecked=s.AutoAttach, Margin=new Thickness(4,12,4,4) };
         attach.Children.Add(follow);
+        var wechat=DockOptions.Option("微信",s.AttachWeChat);
+        var wecom=DockOptions.Option("企业微信",s.AttachWeCom);
+        var ding=DockOptions.Option("钉钉",s.AttachDingTalk);
+        attach.Children.Add(wechat); attach.Children.Add(wecom); attach.Children.Add(ding);
+        attach.Children.Add(Ui.Label("开启吸附后，切到勾选的软件时自动跟随。关闭吸附会保留软件选择。"));
         if (importText!=null || restore!=null)
         {
             var p=Page("导入数据"); p.Children.Add(Ui.Label("导入 Excel / CSV 文字表格，或从备份恢复话术与附件。恢复前会保留现有资料的备份。"));
@@ -823,8 +899,8 @@ public sealed class SettingsDialog : AppDialog
         if(!cacheButton.IsEnabled) cache.Children.Add(Ui.Label("当前没有附件缓存。"));
         cache.Children.Add(cacheButton);
         var about=Page("关于");
-        about.Children.Add(Ui.Label("快捷小助手"));
-        about.Children.Add(Ui.Label("版本 "+(typeof(SettingsDialog).Assembly.GetName().Version?.ToString(3) ?? "未知")));
+        about.Children.Add(Ui.Label("回复小精灵"));
+        about.Children.Add(Ui.Label(MainWindow.TrayVersionLabel));
         var open=Ui.Button("打开资料保存位置",()=>{
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(store.Root){UseShellExecute=true}); }
             catch(Exception ex){Ui.Error(this,ex);}
@@ -840,12 +916,17 @@ public sealed class SettingsDialog : AppDialog
                 if(tm==sm && tk==sk) { ShowPage("快捷键"); throw new InvalidOperationException("两个快捷键不能相同。"); }
                 store.Change(d=>{
                     d.Settings.Side=side.SelectedIndex==0 ? "right" : "left";
-                    d.Settings.AutoAttach=follow.IsChecked==true;
+                    DockOptions.Save(d.Settings,follow,wechat,wecom,ding);
                     d.Settings.ShowSearchBox=showSearch.IsChecked==true;
                     d.Settings.CategoryRailHeight=railHeight.Value;
-                    d.Settings.FontSize=font.SelectedItem is double v ? v : s.FontSize;
-                    d.Settings.Theme=theme.SelectedIndex==1 ? Preferences.ClayGlassTheme : Preferences.GreenTheme;
+                    if (font.SelectedItem is double v && v != s.SidebarFontSize)
+                    {
+                        d.Settings.FontSize = v;
+                        d.Settings.ExplicitFontSize = true;
+                    }
+                    if (theme.SelectedItem is ThemeOption option) d.Settings.Theme=option.Id;
                     d.Settings.DirectSend=send.IsChecked==true;
+                    d.Settings.SendToWeChatSelf=false; // The live arrow is exclusively a draft action.
                     d.Settings.DoubleClickAction=click.SelectedIndex>=0 ? clickValues[click.SelectedIndex] : "preview";
                     d.Settings.ToggleHotkey=toggle.Text; d.Settings.SearchHotkey=search.Text;
                 });

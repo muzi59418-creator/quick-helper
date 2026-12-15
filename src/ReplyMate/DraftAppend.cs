@@ -1,0 +1,358 @@
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Threading.Tasks;
+
+namespace ReplyMate;
+
+// In-memory, foreground-only evidence for continuing a draft. Not an editor
+// authorization: no text, clipboard, coordinates outside the editor or saved pixels.
+internal sealed record DraftSurface(int X,int Y,int Height,byte[] Ink,bool Blank)
+{
+    internal bool Same(DraftSurface? other) => other!=null && X==other.X && Y==other.Y &&
+        Height==other.Height && Blank==other.Blank && CryptographicOperations.FixedTimeEquals(Ink,other.Ink);
+
+    // Only the measured light Weixin editor. An ambiguous caret, selection,
+    // colored block, hidden continuation or ink after the caret cannot qualify.
+    internal static DraftSurface? Read(Bitmap image)=>Read(image,out _);
+    internal static DraftSurface? Read(Bitmap image,out bool blinking)
+    {
+        blinking=false;
+        int w=image.Width,h=image.Height;
+        if (w<12 || h<12 || w>510 || h>160) return null;
+        var rgba=new int[w*h];
+        try
+        {
+            var bits=image.LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+            try
+            {
+                if (bits.Stride!=4*w) return null;
+                Marshal.Copy(bits.Scan0,rgba,0,rgba.Length);
+            }
+            finally { image.UnlockBits(bits); }
+            int left=w,right=-1,top=h,bottom=-1,green=0;
+            int last=-1;
+            for(int i=0;i<rgba.Length;i++)
+            {
+                int c=rgba[i], r=(byte)(c>>16), g=(byte)(c>>8), b=(byte)c;
+                if (g-r>38 && g-b>23)
+                {
+                    int x=i%w,y=i/w;
+                    left=Math.Min(left,x); right=Math.Max(right,x);
+                    top=Math.Min(top,y); bottom=Math.Max(bottom,y); green++;
+                }
+                else if (Math.Max(r,Math.Max(g,b))-Math.Min(r,Math.Min(g,b))>85)
+                    return null; // selection / non-text content
+                else if (Math.Min(r,Math.Min(g,b))<214) last=i;
+            }
+            if (green==0) { blinking=true; return null; }
+            int height=bottom-top+1,width=right-left+1;
+            if (width is <1 or >3 || height is <12 or >28 || green!=width*height) return null;
+            if (last>=0)
+            {
+                if (last/w>bottom+2 || bottom>=h-2 || right>=w-1) return null;
+                int tail=-1;
+                for(int y=0;y<h;y++)
+                {
+                    int run=0;
+                    for (int x=0;x<w;x++)
+                    {
+                        int c=rgba[y*w+x],r=(byte)(c>>16),g=(byte)(c>>8),b=(byte)c;
+                        if (x>=left && x<=right && y>=top && y<=bottom || Math.Min(r,Math.Min(g,b))>=214)
+                            { run=0; continue; }
+                        if (++run>32) return null;
+                        if (y>=top+2 && y<=bottom-2) tail=Math.Max(tail,x);
+                    }
+                }
+                if (tail<0 || tail>=left || left-tail>18) return null;
+            }
+            return new(left,top,height,SHA256.HashData(MemoryMarshal.AsBytes(rgba.AsSpan())),last<0);
+        }
+        finally { Array.Clear(rgba); }
+    }
+}
+
+internal sealed class DraftAppend(TargetWindow owner,DesktopLink.Rect bounds,byte[] title,long epoch,
+    IntPtr focus,Rectangle area,DraftSurface before,long now)
+{
+    internal readonly Rectangle Area=area;
+    internal readonly long Started=now;
+    internal long LastVisible {get;private set;}=-1;
+    internal long LastCheck=-1;
+    internal long Inserted {get;private set;}=-1;
+    internal DraftSurface? Result { get; private set; }
+    bool completed,claimed,revoked;
+    internal bool Ready=>completed && !claimed && !revoked && Result!=null;
+    internal bool Valid(TargetWindow? bound,DesktopLink.Rect box,byte[]? session,long currentEpoch,long time)=>
+        !revoked && ReferenceEquals(bound,owner) && owner.AppName=="微信" && epoch==currentEpoch &&
+        session!=null && CryptographicOperations.FixedTimeEquals(title,session) && bounds.Equals(box) &&
+        time>=Started && time-Started<=5000;
+    internal bool Focused(IntPtr current)=>current!=IntPtr.Zero && current==focus;
+    internal bool ConfirmSession(IntPtr current,byte[]? stamp,bool foreground,bool search)=>
+        foreground && !search && Focused(current) && stamp!=null &&
+        CryptographicOperations.FixedTimeEquals(title,stamp);
+    internal bool Claim() { if (!Ready) return false; claimed=true; return true; }
+    internal void Revoke()=>revoked=true;
+    internal void Accepted(long time) => Inserted=time;
+    internal void Complete(string? issue)
+    {
+        if (issue!=null || Inserted<0) revoked=true;
+        else completed=true;
+    }
+    internal bool Witness(DraftSurface? surface,long time)
+    {
+        if (!Check(surface,time)) revoked=true;
+        return !revoked;
+    }
+    bool Check(DraftSurface? surface,long time)
+    {
+        if (revoked || Inserted<0 || time<Inserted || time<Started || time-Started>5000 ||
+            Result==null && time-Inserted>850) return false;
+        if (surface==null) return true; // blinker off: cannot authorize or refresh
+        if (surface.Blank || surface.Same(before) || Result!=null && !Result.Same(surface)) return false;
+        if (surface.Y<before.Y || surface.Y==before.Y && surface.X<=before.X ||
+            Math.Abs(surface.Height-before.Height)>2) return false;
+        Result??=surface; LastVisible=time;
+        return true;
+    }
+}
+
+internal sealed partial class WeChatDraftQa
+{
+    DraftAppend? append;
+    // No keyboard hooks or text collection. While a candidate is alive, a new
+    // input timestamp without pointer motion must match an actual panel press.
+    [StructLayout(LayoutKind.Sequential)] struct LastInput { public uint Size,Tick; }
+    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput input);
+    uint inputAt;
+    Point cursorAt;
+    bool InputUnchanged(bool panelEvent)
+    {
+        var input=new LastInput{ Size=(uint)Marshal.SizeOf<LastInput>() };
+        if (!GetLastInputInfo(ref input) || !GetCursorPos(out var cursor)) return false;
+        bool ok=panelEvent || input.Tick==inputAt || cursor.X!=cursorAt.X || cursor.Y!=cursorAt.Y;
+        inputAt=input.Tick; cursorAt=cursor;
+        return ok;
+    }
+    public void RowRelease()
+    {
+        if (append!=null && !InputUnchanged(true)) CancelAppend();
+    }
+
+
+    public void CancelAppend()
+    {
+        inputAt=0; cursorAt=default;
+        if (append==null) return;
+        DraftTrace.Mark(DraftEvent.AppendCancelled);
+        append.Revoke();
+        append=null;
+    }
+
+    // Focus must be owned by the same client, not a menu, popup or dialog.
+    IntPtr EditorOwner()
+    {
+        if (!Current()) return IntPtr.Zero;
+        var thread=GetWindowThreadProcessId(target!.Handle,out var pid);
+        var info=new GuiThreadInfo { Size=(uint)Marshal.SizeOf<GuiThreadInfo>() };
+        return thread!=0 && pid==target.ProcessId && GetGUIThreadInfo(thread,ref info) &&
+            info.Active==target.Handle && info.Focus!=IntPtr.Zero && (info.Flags&0x1e)==0 &&
+            (info.Focus==target.Handle || GetAncestor(info.Focus,2)==target.Handle)
+            ? info.Focus : IntPtr.Zero;
+    }
+
+    static bool Interrupt()=>DesktopLink.KeyDown(2) || DesktopLink.KeyDown(4) ||
+        DesktopLink.KeyDown(0x10) || DesktopLink.KeyDown(0x11) || DesktopLink.KeyDown(0x12) ||
+        DesktopLink.KeyDown(0x1b) || DesktopLink.KeyDown(0x0d) || DesktopLink.KeyDown(0x09) ||
+        DesktopLink.KeyDown(0x08) || DesktopLink.KeyDown(0x2e);
+
+    bool AppendCurrent(DraftAppend item) => ReferenceEquals(append,item) &&
+        item.Valid(target,rect,proof,GestureEpoch,Environment.TickCount64) && TargetMatches() && !Interrupt() &&
+        DesktopLink.IsWindowVisible(sidebar) && !DesktopLink.IsIconic(sidebar);
+
+    bool OwnPane(Rectangle area)
+    {
+        if (!Current()) return false;
+        bool Owns(int x,int y)
+        {
+            var h=WindowFromPoint(new Point{X=origin.X+x,Y=origin.Y+y});
+            return h!=IntPtr.Zero && GetAncestor(h,2)==target!.Handle;
+        }
+        return Owns(area.Left,area.Top) && Owns(area.Right-1,area.Top) &&
+            Owns(area.Left,area.Bottom-1) && Owns(area.Right-1,area.Bottom-1) &&
+            Owns(area.Left+area.Width/2,area.Top+area.Height/2) && Current();
+    }
+
+    DraftSurface? Pane(Rectangle area) => OwnPane(area)
+        ? Capture(area.X,area.Y,area.Width,area.Height,DraftSurface.Read,null) : null;
+
+    void PrepareAppend(DraftAppend? prior,Action<DraftSurface,Rectangle,IntPtr> seed)
+    {
+        var focus=EditorOwner();
+        if (focus==IntPtr.Zero || !SameTitle() || SearchActive())
+        { DraftTrace.Mark(DraftEvent.AppendOwner); return; }
+        if (prior!=null)
+        {
+            if (prior.Focused(focus) && prior.Result!=null) seed(prior.Result,prior.Area,focus);
+            return;
+        }
+        // Locate the original empty insertion point using the existing witness
+        // box, then restrict all work to the text band (no history or toolbar).
+        int y=590+composerOffset;
+        if (!OwnPane(new(305,y,44,44))) return;
+        var start=Capture(305,y,44,44,b=>{
+            for (int x=0;x<b.Width;x++)
+            {
+                int run=0;
+                for (int j=0;j<b.Height;j++)
+                {
+                    var c=b.GetPixel(x,j);
+                    if (c.G-c.R>38 && c.G-c.B>23)
+                    { if (++run==12) return (x,j-11); }
+                    else run=0;
+                }
+            }
+            return (-1,-1);
+        },(-1,-1));
+        if (start.Item1<0) { DraftTrace.Mark(DraftEvent.AppendAnchor); return; }
+        int left=305+Math.Max(0,start.Item1-2), top=y+Math.Max(0,start.Item2-2);
+        var area=new Rectangle(left,top,rect.Width-left-24,Math.Min(114,rect.Height-top-106));
+        if (area.Width<360 || area.Height<70 || Pane(area) is not {Blank:true} blank ||
+            blank.X>2 || blank.Y>2 || EditorOwner()!=focus)
+        { DraftTrace.Mark(DraftEvent.AppendNotEmpty); return; }
+        seed(blank,area,focus);
+    }
+
+    bool StillEditor(DraftAppend item)
+    {
+        if (!AppendCurrent(item)) return false;
+        var focus=EditorOwner();
+        if (!item.Focused(focus)) return false;
+        var title=CaptureTitle();
+        var search=SearchActive();
+        return item.ConfirmSession(focus,title,Current(),search);
+    }
+
+    DraftSurface? ReadDraftBand(Rectangle a,out bool blinking)
+    {
+        bool off=false;
+        var actual=OwnPane(a) ? Capture(a.X,a.Y,a.Width,a.Height,
+            b=>DraftSurface.Read(b,out off),null) : null;
+        blinking=off;
+        return actual;
+    }
+
+    bool AppendVisible(DraftAppend item)
+    {
+        if (!StillEditor(item)) { CancelAppend(); return false; }
+        var actual=ReadDraftBand(item.Area,out bool blinking);
+        if (actual==null)
+        {
+            if (!blinking) { DraftTrace.Mark(DraftEvent.AppendAmbiguous); CancelAppend(); }
+            return false;
+        }
+        if (!item.Witness(actual,Environment.TickCount64) || !item.Focused(EditorOwner()))
+        { DraftTrace.Mark(DraftEvent.AppendMismatch); CancelAppend(); return false; }
+        return true;
+    }
+
+    void ObserveAppend(bool pressed,IntPtr foreground,long now)
+    {
+        if (append is not {} item) return;
+        bool panelEdge=pressed!=down && GetCursorPos(out var pt) &&
+            DesktopLink.GetWindowRect(sidebar,out var box) && pt.X>=box.Left && pt.Y>=box.Top &&
+            pt.X<box.Right && pt.Y<box.Bottom;
+        if (!AppendCurrent(item))
+        { DraftTrace.Mark(DraftEvent.AppendExpired); CancelAppend(); return; }
+        if (pressed && !down && !panelEdge || !InputUnchanged(panelEdge))
+        { DraftTrace.Mark(DraftEvent.AppendInput); CancelAppend(); return; }
+        if (foreground==sidebar && item.Result!=null &&
+            WeChatQaSamples.CanReturnToBoundEditor(true,item.LastVisible,now)) return;
+        if (foreground!=target?.Handle || !item.Focused(EditorOwner()))
+        { DraftTrace.Mark(DraftEvent.AppendLost); CancelAppend(); return; }
+        // Inspect the newly inserted result while the clipboard is settling.
+        // After the first witness, monitor only its thin caret, not the full pane.
+        if (now-item.Inserted<50 || now-item.LastCheck<(item.Result==null ? 100 : 160)) return;
+        item.LastCheck=now;
+        if (!StillEditor(item)) { CancelAppend(); return; }
+        if (item.Result is {} result)
+        {
+            var strip=new Rectangle(item.Area.X+result.X,item.Area.Y+result.Y,1,result.Height);
+            if (OwnPane(strip) && Capture(strip.X,strip.Y,1,strip.Height,b=>{
+                for (int y=0;y<b.Height;y++)
+                {
+                    var c=b.GetPixel(0,y);
+                    if (c.G-c.R<=38 || c.G-c.B<=23) return false;
+                }
+                return true;
+            },false)) item.Witness(result,Environment.TickCount64);
+            return;
+        }
+        var actual=ReadDraftBand(item.Area,out bool blinking);
+        if (actual==null && !blinking || !item.Witness(actual,Environment.TickCount64))
+        { DraftTrace.Mark(DraftEvent.AppendAmbiguous); CancelAppend(); }
+        else if (item.Result!=null) DraftTrace.Mark(DraftEvent.AppendInk);
+    }
+
+    public bool QaDoubleClickAllowed()
+    {
+        if (append is not {} item) return OriginalGesture();
+        var active=DesktopLink.GetForegroundWindow();
+        if (item.Ready && InputUnchanged(true) && AppendCurrent(item) && ReferenceEquals(boundCandidate?.Invoke(active,false),target) &&
+            (active==target!.Handle && StillEditor(item) ||
+                WeChatQaSamples.CanReturnToBoundEditor(active==sidebar,item.LastVisible,Environment.TickCount64)))
+        { GestureBlock=null; return true; }
+        DraftTrace.Mark(DraftEvent.AppendRejected);
+        CancelAppend();
+        GestureBlock=RetryHint; return false;
+    }
+
+    public async Task<bool> TryDoubleClick(string text)
+    {
+        if (!previewTextOnly) return await TryFill(text,true);
+        var prior=append;
+        if (!WeChatQaSamples.CanUsePreviewText(text) ||
+            prior!=null && (!AppendCurrent(prior) || !prior.Claim()))
+        { CancelAppend(); ClipboardBlock=RetryHint; return false; }
+        if (prior!=null) DraftTrace.Mark(DraftEvent.AppendClaim);
+        var owner=target;
+        var title=proof;
+        var box=rect;
+        var epoch=GestureEpoch;
+        DraftAppend? next=null;
+        bool sent=false,success=false;
+        void Seed(DraftSurface before,Rectangle area,IntPtr focus)
+        {
+            if (owner!=null && title!=null)
+                next=new(owner,box,title,epoch,focus,area,before,prior?.Started ?? Environment.TickCount64);
+        }
+        void Accepted()
+        {
+            sent=true;
+            if (next==null || !InputUnchanged(true) || !next.Valid(target,rect,proof,GestureEpoch,Environment.TickCount64) ||
+                prior!=null && !ReferenceEquals(append,prior)) return;
+            next.Accepted(Environment.TickCount64);
+            append=next;
+            DraftTrace.Mark(DraftEvent.AppendSeed);
+        }
+        try
+        {
+            success=await TryFillCore((safe,visible)=>{
+                if (next==null) DraftTrace.Mark(DraftEvent.AppendNoSeed);
+                return WeChatQaClipboard.PastePreviewText(text,sidebar,
+                    ()=>safe() && (sent || prior==null || AppendCurrent(prior)),visible,
+                    ()=>UsedDirectInput=true,Accepted,()=>next?.Revoke());
+            },true,prior,Seed);
+            return success;
+        }
+        finally
+        {
+            if (next!=null && ReferenceEquals(append,next) && success && sent &&
+                ClipboardBlock==null && StillEditor(next))
+            { next.Complete(null); DraftTrace.Mark(DraftEvent.AppendConfirmed); }
+            else if (ReferenceEquals(append,next) || ReferenceEquals(append,prior)) CancelAppend();
+        }
+    }
+}
