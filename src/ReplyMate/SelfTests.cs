@@ -1151,6 +1151,11 @@ public static class SelfTests
             Assert(WeChatDraftQa.PersonalComposerOffset(806,836,false) == 0);
             Assert(WeChatDraftQa.PersonalComposerOffset(778,912,true) == 84);
             Assert(WeChatDraftQa.PersonalComposerOffset(778,912,false) == null);
+            Assert(WeChatDraftQa.PersonalComposerOffset(792,944,true) == 109);
+            Assert(WeChatDraftQa.PersonalComposerOffset(792,944,false) == null);
+            Assert(WeChatDraftQa.PersonalComposerOffset(792,946,true) == null);
+            Assert(WeChatDraftQa.PointerInPersonalComposer(340,710,792,944,109));
+            Assert(!WeChatDraftQa.PointerInPersonalComposer(340,650,792,944,109));
             Assert(WeChatDraftQa.PersonalComposerOffset(1920,1080,true) == null);
         });
         File.WriteAllText(report,JsonSerializer.Serialize(new { executedAt = DateTimeOffset.Now, root, passed = results.Count - failed, failed, results },LibraryStore.Json));

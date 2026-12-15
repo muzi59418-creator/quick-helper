@@ -45,6 +45,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     long verifiedAt = -1;
     bool down;
     bool allowed;
+    bool foregroundCaretOnly;
+    long lastForegroundCaretProbe=-1;
     long lastEditorAt = -1;
     long pendingEditorClickAt = -1;
     readonly bool hasHotkeys;
@@ -186,7 +188,12 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         // GetWindowRect includes the invisible resize frame, unlike the
         // visible 778×912 compositor image; allow only that narrow range.
         preview && width is >= 767 and <= 805 && height is >= 897 and <= 938
-            ? 84 + Math.Clamp(height - 912, -5, 3) : null;
+            ? 84 + Math.Clamp(height - 912, -5, 3) :
+        // The live Weixin 4.2.1.49 frame measures 792x944 including the
+        // invisible resize border (visible capture 778x937), at 96 DPI.
+        // Admit only the measured one-pixel tolerance for this profile.
+        preview && width is >= 791 and <= 793 && height is >= 943 and <= 945
+            ? 109 + (height - 944) : null;
 
     internal static bool Supported(TargetWindow? w) => w != null &&
         (w.AppName == "微信" && string.Equals(w.ProcessName,"Weixin",StringComparison.OrdinalIgnoreCase) ||
@@ -200,7 +207,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         target = null; proof = null; verifiedAt = -1;
         autoPending = awaitingCaret = null;
         activating = null;
-        allowed = false; lastEditorAt = -1; pendingEditorClickAt = -1;
+        allowed = false; foregroundCaretOnly=false; lastEditorAt = -1; pendingEditorClickAt = -1;
     }
 
     bool TargetMatches() => target != null && proof != null && WeChatQaSamples.VerifiedSessionIsCurrent(verifiedAt, Environment.TickCount64) &&
@@ -227,6 +234,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     public bool QaListGestureAllowed()
     {
         CancelAppend(); // arrow and every other non-double-click request
+        if (foregroundCaretOnly) { GestureBlock=RetryHint; return false; }
         return OriginalGesture();
     }
     bool OriginalGesture()
@@ -462,11 +470,15 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         // No authority remains after a paste or a failed click. An old title
         // cannot grant another fill; do not stall the UI input sampler reading
         // the search region of a stale window on every tick.
-        if (previewTextOnly && !allowed) { down=pressed; return; }
+        if (previewTextOnly && !allowed)
+        {
+            if (!pressed && !down) ObserveForegroundCaret(foreground,sampleAt);
+            down=pressed; return;
+        }
         if (!TargetMatches() || (foreground != target!.Handle && foreground != sidebar))
         {
             if (allowed) DraftTrace.Mark(DraftEvent.LostFocus,lastEditorAt);
-            allowed = false; lastEditorAt = -1; pendingEditorClickAt = -1;
+            allowed = false; foregroundCaretOnly=false; lastEditorAt = -1; pendingEditorClickAt = -1;
         }
         else if (foreground == target.Handle)
         {
@@ -529,12 +541,38 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         down = pressed;
     }
 
+    // A click delivered entirely between timer ticks may still focus the real
+    // composer. Observe that foreground caret directly, but reserve this proof
+    // for a pair of clicks on a draft row (never the send arrow). Never read
+    // or activate a background window to manufacture a witness.
+    void ObserveForegroundCaret(nint foreground,long now)
+    {
+        if (foreground==0 || foreground==sidebar || autoPending!=null || activating!=null ||
+            awaitingCaret!=null || returnGap.Active || now-lastForegroundCaretProbe<90 ||
+            boundCandidate?.Invoke(foreground,false) is not { } candidate ||
+            candidate.AppName!="微信" || candidate.Handle!=foreground ||
+            !DesktopLink.GetWindowRect(foreground,out var bounds) ||
+            PersonalComposerOffset(bounds.Width,bounds.Height,true) is not int offset)
+            return;
+        lastForegroundCaretProbe=now;
+        if (!Arm(candidate,true))
+        {
+            DraftTrace.Mark(DraftEvent.ForegroundCaretNotArmed);
+            return;
+        }
+        if (EditorOwner()==0 || !OwnPane(new(305,590+composerOffset,44,44)) ||
+            !Caret() || !SameTitle() || !Current())
+        { DraftTrace.Mark(DraftEvent.ForegroundCaretPaneDenied); Disarm(); return; }
+        foregroundCaretOnly=true;
+        DraftTrace.Mark(DraftEvent.ForegroundCaretReady,lastEditorAt);
+    }
+
     public string? ClipboardBlock { get; private set; }
     public bool UsedDirectInput { get; private set; }
 
     public System.Threading.Tasks.Task<bool> TryFill(string text, bool fromListGesture = false) =>
         previewTextOnly
-            ? fromListGesture && WeChatQaSamples.CanUsePreviewText(text)
+            ? !foregroundCaretOnly && fromListGesture && WeChatQaSamples.CanUsePreviewText(text)
                 ? TryFillCore((safe,caret) => WeChatQaClipboard.PastePreviewText(text,sidebar,safe,caret,() => UsedDirectInput = true), true)
                 : System.Threading.Tasks.Task.FromResult(false)
             : WeChatQaSamples.CanType(text)
