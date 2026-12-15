@@ -56,6 +56,9 @@ internal sealed class WinDraftClipboard(nint window) : IDraftClipboard
         return null;
     }
 
+    internal static DraftBitmap? CopyClipboardBitmap() => DraftBitmap.Copy(GetClipboardData(2));
+    internal static byte[]? FingerprintClipboardBitmap() => DraftBitmap.Fingerprint(GetClipboardData(2));
+
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(nint window, out uint pid);
     [DllImport("user32.dll")] static extern nint GetClipboardOwner();
     [DllImport("user32.dll")] static extern nint GetOpenClipboardWindow();
@@ -120,4 +123,45 @@ internal sealed class DraftBlock : SafeHandleZeroOrMinusOneIsInvalid
     [DllImport("kernel32.dll")] static extern nint GlobalLock(nint memory);
     [DllImport("kernel32.dll")] static extern bool GlobalUnlock(nint memory);
     [DllImport("kernel32.dll")] static extern nint GlobalFree(nint memory);
+}
+
+
+internal sealed class DraftBitmap : SafeHandleZeroOrMinusOneIsInvalid
+{
+    DraftBitmap() : base(true) { }
+    protected override bool ReleaseHandle() => DeleteObject(handle);
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativeBitmap { internal int Type,Width,Height,WidthBytes; internal ushort Planes,Bits; internal nint Pixels; }
+    static bool Valid(nint h)
+    {
+        if(h==0 || GetObject(h,Marshal.SizeOf<NativeBitmap>(),out var b)==0) return false;
+        return b.Width>0 && b.Height>0 && (long)b.Width*b.Height<=12_000_000;
+    }
+    internal static DraftBitmap? Copy(nint source)
+    {
+        if(!Valid(source)) return null;
+        var h=CopyImage(source,0,0,0,0);
+        if(h==0 || h==source) return null;
+        var bmp=new DraftBitmap(); bmp.SetHandle(h);
+        return bmp;
+    }
+    internal byte[]? Fingerprint() => IsInvalid || IsClosed ? null : Fingerprint(handle);
+    internal static byte[]? Fingerprint(nint h)
+    {
+        if(!Valid(h)) return null;
+        using var image=System.Drawing.Image.FromHbitmap(h);
+        using var buffer=new System.IO.MemoryStream();
+        image.Save(buffer,System.Drawing.Imaging.ImageFormat.Png);
+        return System.Security.Cryptography.SHA256.HashData(buffer.GetBuffer().AsSpan(0,(int)buffer.Length));
+    }
+    internal bool Transfer(IDraftClipboard bus)
+    {
+        if(IsInvalid || IsClosed || !bus.Put(2,handle)) return false;
+        SetHandleAsInvalid();
+        return true;
+    }
+    [DllImport("user32.dll")] static extern nint CopyImage(nint h,uint type,int width,int height,uint flags);
+    [DllImport("gdi32.dll",EntryPoint="GetObjectW")] static extern int GetObject(nint h,int size,out NativeBitmap bitmap);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(nint h);
 }

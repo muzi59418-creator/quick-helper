@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -545,6 +546,18 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         if (previewTextOnly || target == null || !WeChatAttachmentTrial.ClientVersionMatches(target.ProcessId, enterprise))
             return System.Threading.Tasks.Task.FromResult(false);
         return TryFillCore((safe,caret) => WeChatQaClipboard.PasteAttachment(data,safe,caret),fromListGesture);
+    }
+
+    internal Task<bool> TryFillMixed(Func<IReadOnlyList<WechatMixedDraft.Part>> prepare, Func<bool> stillThisGesture)
+    {
+        if(!previewTextOnly || target?.AppName!="微信" || enterprise ||
+            !WeChatAttachmentTrial.ClientVersionMatches(target.ProcessId,false))
+            return Task.FromResult(false);
+        return TryFillCore(async (safe,caret)=>
+        {
+            var plan=await Task.Run(prepare);
+            return await WechatMixedDraft.Fill(plan,sidebar,()=>stillThisGesture() && safe(),caret);
+        },true);
     }
 
     // Active only across one accepted foreground request. No retry of the

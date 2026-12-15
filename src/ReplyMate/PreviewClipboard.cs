@@ -38,7 +38,7 @@ internal sealed class PreviewClipboard : IDisposable
 
     sealed class Packet : IDisposable
     {
-        readonly List<(uint Format, byte[] Bytes, DraftBlock Block)> parts = new();
+        readonly List<(uint Format, byte[] Bytes, IDisposable Block)> parts = new();
 
         internal bool Prepare(uint id, byte[] bytes, bool exact = true)
         {
@@ -48,16 +48,32 @@ internal sealed class PreviewClipboard : IDisposable
             return true;
         }
 
+        internal bool PrepareBitmap()
+        {
+            var bitmap=WinDraftClipboard.CopyClipboardBitmap();
+            if(bitmap==null) return false;
+            try
+            {
+                var expected=WinDraftClipboard.FingerprintClipboardBitmap();
+                var cloned=bitmap.Fingerprint();
+                if(expected==null || cloned==null || !expected.SequenceEqual(cloned)) {bitmap.Dispose();return false;}
+                parts.Add((2,expected,bitmap));
+                return true;
+            }
+            catch {bitmap.Dispose();throw;}
+        }
+
         internal bool Write(IDraftClipboard bus, bool restoring)
         {
             bool ok = true;
             foreach (var (id, _, block) in parts)
             {
-                if (block.Transfer(bus, id)) continue;
+                bool Put() => block is DraftBitmap image ? image.Transfer(bus) : ((DraftBlock)block).Transfer(bus,id);
+                if (Put()) continue;
                 if (!restoring) return false;
                 // Only a failed transfer retains the handle. Make one last
                 // recovery attempt without dropping any remaining formats.
-                if (!block.Transfer(bus, id)) ok = false;
+                if (!Put()) ok = false;
             }
             return ok;
         }
@@ -71,7 +87,7 @@ internal sealed class PreviewClipboard : IDisposable
             if (!exact && ids.Any(id => id is not (1 or 7 or 16) && !parts.Any(p => p.Format == id))) return false;
             foreach (var (id, bytes, _) in parts)
             {
-                var read = bus.Read(id, bytes.Length + (exact ? 0 : 32));
+                var read = id==2 ? WinDraftClipboard.FingerprintClipboardBitmap() : bus.Read(id, bytes.Length + (exact ? 0 : 32));
                 if (read == null) return false;
                 try
                 {
@@ -99,16 +115,35 @@ internal sealed class PreviewClipboard : IDisposable
         byte[] bytes;
         try { bytes = new UnicodeEncoding(false,false,true).GetBytes(text.ReplaceLineEndings("\r\n") + "\0"); }
         catch (EncoderFallbackException) { return false; }
+        return PreparePayload(Unicode,bytes);
+    }
+
+    bool PreparePayload(uint format, byte[] bytes)
+    {
         uint exclude = bus.Register(Exclude), history = bus.Register(History), cloud = bus.Register(Cloud);
         foreach (var id in new[] { exclude, history, cloud, bus.Register("HTML Format"),
             bus.Register("Rich Text Format"), bus.Register("UniformResourceLocatorW"), bus.Register("UniformResourceLocator") })
             if (id is < 0xc000 or > 0xffff || !allowed.Add(id)) return false;
-        // Windows accepts any data for Exclude. The nonce also distinguishes
-        // this one publication from another write by our own process.
+        if (!allowed.Contains(format) || bytes.Length > (allowed.Contains(2u) ? 32 * 1024 * 1024 : MaxBytes)) return false;
         return temporary.Prepare(exclude, Guid.NewGuid().ToByteArray(), false) &&
             temporary.Prepare(history, new byte[4], false) && temporary.Prepare(cloud, new byte[4], false) &&
-            temporary.Prepare(Unicode, bytes, false);
+            temporary.Prepare(format, bytes, false);
     }
+
+    static bool PermitImageSnapshot(PreviewClipboard lease,IDraftClipboard bus)
+    {
+        foreach(var f in new uint[]{2,8,17}) lease.allowed.Add(f);
+        var png=bus.Register("PNG");
+        return png>=0xc000 && lease.allowed.Add(png);
+    }
+
+    internal static Task<string?> PasteMixedPart(string? text, byte[]? png, IDraftClipboard bus,
+        Func<bool> safe, Func<bool> caret, Func<bool> interrupted, Action paste, Func<int,Task> delay,
+        Func<long> clock) =>
+        PasteCore(lease => PermitImageSnapshot(lease,bus) &&
+            (png==null ? text!=null && lease.PrepareText(text) :
+                lease.PreparePayload(bus.Register("PNG"), (byte[])png.Clone())),
+            bus,safe,caret,interrupted,paste,delay,clock);
 
     bool StillOurs => staged != 0 && bus.Owner == bus.Window && bus.Sequence == staged;
 
@@ -123,10 +158,18 @@ internal sealed class PreviewClipboard : IDisposable
             // private, GDI, file, object or unrecognized clipboard provider.
             var formats = bus.Formats();
             if (formats == null || formats.Length > 16 || formats.Any(id => !allowed.Contains(id)) ||
-                (formats.Length != 0 && (owner == 0 || !formats.Contains(Unicode)))) return Unsupported;
-            int left = MaxBytes;
+                (formats.Length != 0 && ((owner == 0 && !allowed.Contains(2u)) || (!formats.Contains(Unicode) && !formats.Contains(8u) && !formats.Contains(17u)))))
+            {
+                return Unsupported;
+            }
+            int left = allowed.Contains(2u) ? 32 * 1024 * 1024 : MaxBytes;
             foreach (var id in formats)
             {
+                if(id==2)
+                {
+                    if(bus is not WinDraftClipboard || !original.PrepareBitmap()) return Unsupported;
+                    continue;
+                }
                 var bytes = bus.Read(id, left);
                 if (bytes == null || bytes.Length == 0 || bytes.Length > left || !original.Prepare(id, bytes)) return Unsupported;
                 left -= bytes.Length;
@@ -189,6 +232,10 @@ internal sealed class PreviewClipboard : IDisposable
     }
 
     internal static async Task<string?> Paste(string text, IDraftClipboard bus, Func<bool> safe, Func<bool> caret,
+        Func<bool> interrupted, Action paste, Func<int,Task> delay, Func<long> clock) =>
+        await PasteCore(lease=>lease.PrepareText(text),bus,safe,caret,interrupted,paste,delay,clock);
+
+    static async Task<string?> PasteCore(Func<PreviewClipboard,bool> prepare, IDraftClipboard bus, Func<bool> safe, Func<bool> caret,
         Func<bool> interrupted, Action paste, Func<int,Task> delay, Func<long> clock)
     {
         nint window = bus.Window;
@@ -202,7 +249,7 @@ internal sealed class PreviewClipboard : IDisposable
             bool Current() => !interrupted() && safe() && !interrupted() && clock()-start is >= 0 and <= 850;
             bool Ready() => Current() && caret() && Current();
             if (!Current()) return Cancel;
-            if (!lease.PrepareText(text)) return "无法安全准备这段文字，已保留剪贴板";
+            if (!prepare(lease)) return "无法安全准备这段文字，已保留剪贴板";
             uint before = bus.Sequence;
             nint owner = bus.Owner;
             if (before == 0) return Busy;

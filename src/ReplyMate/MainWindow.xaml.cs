@@ -703,7 +703,8 @@ public partial class MainWindow : Window
         }
         var text = GuardedRowText(row);
         var attachment = TrialAttachment(row);
-        if (text == null && attachment == null) { DraftTrace.Mark(DraftEvent.FallbackRoute); qaGesture.Reset(); return; }
+        bool mixed=SupportsMixedGesture(row);
+        if (text == null && attachment == null && !mixed) { DraftTrace.Mark(DraftEvent.FallbackRoute); qaGesture.Reset(); return; }
         // WPF ListBoxItem focuses itself on mouse-down by default, even if the native
         // window returned MA_NOACTIVATE. Consume the preview event before selection.
         e.Handled = true;
@@ -740,6 +741,7 @@ public partial class MainWindow : Window
         // Hide any previous result BEFORE the asynchronous clipboard handoff.
         ClearActionNotice();
         if (attachment != null) await QaFillAttachment(attachment);
+        else if (mixed) await QaFillMixed(row);
         else if (text != null) await QaFill(text, fromListGesture: true, doubleClicked:true);
     }
     async void Entry_DoubleClick(object sender, MouseButtonEventArgs e)
@@ -752,7 +754,7 @@ public partial class MainWindow : Window
             ItemAt(e.OriginalSource as DependencyObject) is not Entry entry || entry.Id != Selected?.Id) return;
         RememberCurrentSearch();
         if (listDraft != null && WeChatDraftQa.Supported(target) &&
-            (GuardedRowText(entry) != null || TrialAttachment(entry) != null)) return;
+            (GuardedRowText(entry) != null || TrialAttachment(entry) != null || SupportsMixedGesture(entry))) return;
         if (store.Data.Settings.DoubleClickAction == "copy") await CopySelected();
         else if (store.Data.Settings.DoubleClickAction == "fill") await FillFromList();
         else SetPreviewVisible(true);
@@ -818,6 +820,31 @@ public partial class MainWindow : Window
         Status(RecordCompletedUse(store, entry.Id, "文字已复制，可以粘贴到聊天框。"));
     });
     async void QaText_Click(object sender, RoutedEventArgs e) => await QaFill();
+    bool SupportsMixedGesture(Entry row) => portableWechatText && weChatQa!=null && target?.AppName=="微信" &&
+        store.Data.Settings.DoubleClickAction=="fill" && WechatMixedDraft.IsMixedCandidate(row);
+
+    async Task QaFillMixed(Entry row)
+    {
+        if (weChatQa==null || busy || modal || !SupportsMixedGesture(row)) return;
+        busy=true;
+        try
+        {
+            var selectedTarget=target;
+            if (!ReferenceEquals(selectedTarget,target) || modal || row.DeletedAt!=null)
+            {
+                Status("会话或话术已变化，未填入、未发送。");
+                return;
+            }
+            bool attempted=await weChatQa.TryFillMixed(()=>WechatMixedDraft.Prepare(row,store.AssetPath),()=>ReferenceEquals(selectedTarget,target) &&
+                !modal && row.DeletedAt==null && !dragInProgress);
+            Status(attempted ? "请核对图文草稿，未发送。" :
+                (weChatQa.ClipboardBlock ?? "当前微信版本不支持图文填入") + "，未发送。");
+        }
+        catch(Exception ex) when(ex is InvalidDataException or IOException or NotSupportedException or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
+        { Status("图文未填入：" + (ex is InvalidDataException ? ex.Message : "有图片无法读取，请检查这个话术里的图片。") + " 未发送。"); }
+        finally { busy=false; }
+    }
+
     async Task QaFill(string text = WeChatQaSamples.ButtonText, bool fromListGesture = false, bool doubleClicked=false)
     {
         if (listDraft == null || busy || modal) return;

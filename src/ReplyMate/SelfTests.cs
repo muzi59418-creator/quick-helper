@@ -18,6 +18,24 @@ public static class SelfTests
         void Test(string name, Action action) { try { action(); results.Add(new { name, passed = true, error = "" }); } catch (Exception ex) { failed++; results.Add(new { name, passed = false, error = ex.ToString() }); } }
         void Assert(bool condition, string message = "断言失败") { if (!condition) throw new Exception(message); }
         void Throws(Action action) { bool thrown = false; try { action(); } catch { thrown = true; } Assert(thrown,"预期拒绝操作，但操作成功了"); }
+        Test("微信图文草稿按文图文顺序执行，停在失败段且不重试", () => {
+            var observed=new List<string>();
+            var order=new WechatMixedDraft.Part[]{new("首行\n次行",null),new(null,new byte[]{18}),new("末行",null)};
+            var ok=WechatMixedDraft.FillOrdered(order,()=>true,part=>{
+                observed.Add(part.Text ?? "图片"+part.Png![0]);return System.Threading.Tasks.Task.FromResult<string?>(null);
+            }).GetAwaiter().GetResult();
+            Assert(ok==null && observed.SequenceEqual(new[]{"首行\n次行","图片18","末行"}));
+            observed.Clear();
+            var issue=WechatMixedDraft.FillOrdered(order,()=>true,part=>{
+                observed.Add(part.Text ?? "图片");return System.Threading.Tasks.Task.FromResult<string?>(part.Png!=null ? "焦点变化" : null);
+            }).GetAwaiter().GetResult();
+            Assert(observed.SequenceEqual(new[]{"首行\n次行","图片"}) && issue?.Contains("第 2 段")==true);
+            observed.Clear();
+            issue=WechatMixedDraft.FillOrdered(order,()=>observed.Count==0,part=>{
+                observed.Add(part.Text!);return System.Threading.Tasks.Task.FromResult<string?>(null);
+            }).GetAwaiter().GetResult();
+            Assert(observed.Count==1 && issue?.Contains("请核对草稿")==true);
+        });
         Test("附件试用仅允许实测的两个客户端版本", () => {
             Assert(WeChatAttachmentTrial.ClientVersionAllowed("Weixin","4.2.1.49",false));
             Assert(WeChatAttachmentTrial.ClientVersionAllowed("WXWork","5.0.16.6016",true));
