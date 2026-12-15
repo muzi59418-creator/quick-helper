@@ -147,6 +147,36 @@ internal sealed class PreviewClipboard : IDisposable
 
     bool StillOurs => staged != 0 && bus.Owner == bus.Window && bus.Sequence == staged;
 
+    // A screenshot immediately before a multiline draft should not require a
+    // second copy. Reuse the existing mixed-draft snapshot only for an isolated
+    // Windows DIB packet, never a rich text/object with ancillary picture data.
+    bool PermitStandaloneDib(uint[] formats, out uint pngFormat)
+    {
+        var png=pngFormat=bus.Register("PNG");
+        uint[] markers=[bus.Register(Exclude),bus.Register(History),bus.Register(Cloud)];
+        return formats.All(f=>f is 2 or 8 or 17 || f==png || markers.Contains(f)) &&
+            PermitImageSnapshot(this,bus);
+    }
+
+    static bool RasterHeader(uint id, uint pngFormat, byte[] bytes)
+    {
+        if (id==pngFormat)
+            return bytes.Length>=33 && bytes.AsSpan(0,16).SequenceEqual(
+                (ReadOnlySpan<byte>)[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82]);
+        if (id is not (8 or 17)) return true;
+        if (bytes.Length<40) return false;
+        int size=BitConverter.ToInt32(bytes,0), width=BitConverter.ToInt32(bytes,4);
+        long height=Math.Abs((long)BitConverter.ToInt32(bytes,8));
+        int bpp=BitConverter.ToUInt16(bytes,14);
+        // Only bounded raw 24/32-bit pixels, no linked profiles or palettes.
+        return size is 40 or 108 or 124 && (id!=17 || size==124) &&
+            bytes.Length>=size && width>0 && height>0 && width*height<=12_000_000 &&
+            BitConverter.ToUInt16(bytes,12)==1 && bpp is 24 or 32 &&
+            (BitConverter.ToUInt32(bytes,16)==0 || size>=108 && BitConverter.ToUInt32(bytes,16)==3) &&
+            BitConverter.ToUInt32(bytes,32)==0 && (size<124 || BitConverter.ToUInt32(bytes,116)==0) &&
+            ((width*(long)bpp+31)/32)*4*height<=bytes.Length-size;
+    }
+
     string? Stage(uint before, nint owner, Func<bool> ready)
     {
         if (!bus.Open()) return Busy;
@@ -154,14 +184,17 @@ internal sealed class PreviewClipboard : IDisposable
         try
         {
             if (bus.Owner != owner || bus.Sequence != before) return Changed;
-            // Reject the whole packet before requesting any data from a
-            // private, GDI, file, object or unrecognized clipboard provider.
+            // Reject the whole packet before requesting data from private,
+            // file, opaque object or unrecognized clipboard providers.
             var formats = bus.Formats();
-            if (formats == null || formats.Length > 16 || formats.Any(id => !allowed.Contains(id)) ||
-                (formats.Length != 0 && ((owner == 0 && !allowed.Contains(2u)) || (!formats.Contains(Unicode) && !formats.Contains(8u) && !formats.Contains(17u)))))
-            {
-                return Unsupported;
-            }
+            if (formats == null || formats.Length > 16) return Unsupported;
+            bool textDraft=!allowed.Contains(2u);
+            bool hasDib=formats.Contains(8u) || formats.Contains(17u);
+            uint pngFormat=0;
+            if (textDraft && formats.Length!=0 && owner==0) return Unsupported;
+            if (textDraft && hasDib && !PermitStandaloneDib(formats,out pngFormat)) return Unsupported;
+            if (formats.Any(id=>!allowed.Contains(id)) ||
+                formats.Length!=0 && !formats.Contains(Unicode) && !hasDib) return Unsupported;
             int left = allowed.Contains(2u) ? 32 * 1024 * 1024 : MaxBytes;
             foreach (var id in formats)
             {
@@ -171,7 +204,13 @@ internal sealed class PreviewClipboard : IDisposable
                     continue;
                 }
                 var bytes = bus.Read(id, left);
-                if (bytes == null || bytes.Length == 0 || bytes.Length > left || !original.Prepare(id, bytes)) return Unsupported;
+                if (bytes==null) return Unsupported;
+                if (bytes.Length==0 || bytes.Length>left || pngFormat!=0 && !RasterHeader(id,pngFormat,bytes))
+                {
+                    CryptographicOperations.ZeroMemory(bytes);
+                    return Unsupported;
+                }
+                if (!original.Prepare(id,bytes)) return Unsupported;
                 left -= bytes.Length;
             }
             // GetClipboardData can trigger delayed rendering. Never refresh

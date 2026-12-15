@@ -77,7 +77,7 @@ internal static class PreviewClipboardChecks
         {
             Check(Locked && block != 0);
             if (Reject?.Invoke(id) == true) return false;
-            Values.Add(id, DraftBlock.Copy(block, 4 * 1024 * 1024)!);
+            Values.Add(id, DraftBlock.Copy(block, (id is 8 or 17 ? 32 : 4) * 1024 * 1024)!);
             Check(GlobalFree(block) == 0);
             Sequence++;
             return true;
@@ -127,6 +127,57 @@ internal static class PreviewClipboardChecks
             var empty = new Fake { Owner = 0 };
             empty.Values.Clear();
             Check(empty.Run() == null && empty.Pasted == 1 && empty.Values.Count == 0);
+        });
+        test("微信整段草稿：普通截图后填入多行；混入任一未知格式、畸形或换源均不覆盖", () => {
+            Fake Packet(uint kind,int width=2,int height=1)
+            {
+                var f=new Fake(false);
+                f.Values.Clear();
+                int header=kind==8 ? 40 : 124;
+                var bytes=new byte[header+width*height*4];
+                BitConverter.GetBytes(header).CopyTo(bytes,0);
+                BitConverter.GetBytes(width).CopyTo(bytes,4);
+                BitConverter.GetBytes(-height).CopyTo(bytes,8);
+                bytes[12]=1; bytes[14]=32; bytes[header]=0x6a; bytes[header+7]=0xc2;
+                f.Values.Add(kind,bytes);
+                f.Values.Add(f.Register("CanIncludeInClipboardHistory"),new byte[4]);
+                return f;
+            }
+            var full=Packet(8,1920,1080);
+            var oldScreen=full.Snapshot();
+            Check(full.Run()==null && full.Pasted==1 && full.Same(oldScreen));
+            foreach(uint kind in new uint[]{8,17})
+            {
+                var f=Packet(kind);
+                var old=f.Snapshot();
+                Check(f.Run("第一行\n第二行🙂")==null && f.Pasted==1 && f.Same(old));
+                foreach(uint extra in new uint[]{13,15,0xc101,0xc102,0x201})
+                {
+                    var incompatible=Packet(kind);
+                    incompatible.Values[extra]=new byte[4];
+                    Check(incompatible.Run()==PreviewClipboard.Unsupported && incompatible.Clears==0 &&
+                        incompatible.Reads==0 && incompatible.Pasted==0);
+                }
+                foreach(var offset in new[]{0,4,12,14,16,32})
+                {
+                    var bad=Packet(kind); bad.Values[kind][offset]=0x7f;
+                    Check(bad.Run()==PreviewClipboard.Unsupported && bad.Clears==0 && bad.Pasted==0);
+                }
+                var badPng=Packet(kind);
+                badPng.Values[badPng.Register("PNG")]=new byte[40];
+                Check(badPng.Run()==PreviewClipboard.Unsupported && badPng.Clears==0 && badPng.Pasted==0);
+                var copied=Packet(kind);
+                copied.OnPaste=()=>copied.ExternalCopy(true);
+                Check(copied.Run()==PreviewClipboard.ChangedAfterPaste && copied.Pasted==1 &&
+                    copied.Clears==1 && copied.Values[13].SequenceEqual(U("new")));
+                var rolled=Packet(kind); var rollback=rolled.Snapshot();
+                rolled.Reject=id=>rolled.Clears==1 && id==13;
+                Check(rolled.Run()!=null && rolled.Pasted==0 && rolled.Same(rollback));
+                var changed=Packet(kind); changed.OnRead=()=>changed.Sequence++;
+                Check(changed.Run()!=null && changed.Clears==0 && changed.Pasted==0);
+                var anonymous=Packet(kind); anonymous.Owner=0;
+                Check(anonymous.Run()==PreviewClipboard.Unsupported && anonymous.Reads==0 && anonymous.Clears==0);
+            }
         });
         test("微信图文续写：剪贴板换好后可等待光标重现，始终保留会话及剪贴板检查", () => {
             foreach(bool loseFocus in new[] {false,true})
