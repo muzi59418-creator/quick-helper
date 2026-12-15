@@ -189,6 +189,35 @@ internal static class DraftFocusChecks
         Check(ok && requests==1 && reads==3 && now==40285,"双击后必须返回原会话重新看见光标");
     }
 
+    internal static void FirstConversationIsNotSearch()
+    {
+        const int frameWidth=778;
+        int width=WeChatDraftHeader.Width(frameWidth);
+        // Match the old, over-tall header capture. After a native Send the
+        // selected chat moves to y=88 and contributes >132 green pixels there.
+        using var screen=new System.Drawing.Bitmap(width,58);
+        for (int y=88-WeChatDraftHeader.Y;y<screen.Height;y++)
+            for (int x=0;x<181;x++) screen.SetPixel(x,y,System.Drawing.Color.FromArgb(7,193,96));
+        var headerRect=new System.Drawing.Rectangle(0,0,width,WeChatDraftHeader.Height);
+        var searchRect=new System.Drawing.Rectangle(0,0,WeChatDraftHeader.SearchWidth,WeChatDraftHeader.Height);
+        using var header=screen.Clone(headerRect,screen.PixelFormat);
+        using var search=screen.Clone(searchRect,screen.PixelFormat);
+        var ready=WeChatDraftHeader.Read(header) ?? throw new InvalidOperationException("未读取微信页头。");
+        Check(88-WeChatDraftHeader.Y<screen.Height && WeChatDraftHeader.SearchBottom<=82 &&
+            WeChatDraftHeader.TitleY+WeChatDraftHeader.TitleHeight<=WeChatDraftHeader.SearchBottom &&
+            !ready.SearchActive && !WeChatDraftHeader.SearchOnly(search),
+            "位于第一行的选中会话不能被误判成搜索。");
+
+        // A genuine search indication inside the strip still fails closed,
+        // including near its lower edge and with an unchanged title.
+        int inside=WeChatDraftHeader.Height-1;
+        for (int x=0;x<132;x++) screen.SetPixel(x,inside,System.Drawing.Color.FromArgb(7,193,96));
+        using var active=screen.Clone(headerRect,screen.PixelFormat);
+        using var activeSearch=screen.Clone(searchRect,screen.PixelFormat);
+        Check(WeChatDraftHeader.Read(active)!.Failure(ready.Title)==DraftEvent.RecheckSearch &&
+            WeChatDraftHeader.SearchOnly(activeSearch),"真正的搜索提示没有阻断填入。");
+    }
+
     internal static void ResizedCaret()
     {
         foreach(int frame in new[]{650,792,806,960,1120,1450})

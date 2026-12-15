@@ -14,7 +14,11 @@ namespace ReplyMate;
 // cannot identify a recipient, so this is never a send authorization.
 internal sealed record WeChatDraftHeader(bool SearchActive,byte[] Title)
 {
-    internal const int X=119,Y=33,SearchWidth=235,Height=58,TitleX=311,TitleY=45,
+    // The verified Weixin search strip is above the session list. A manually
+    // sent message can promote its chat to the first row; the green selection
+    // starts around local y=88 and is NOT an active search. Leave an inset
+    // below the search strip so the first row never participates.
+    internal const int X=119,Y=33,SearchWidth=235,SearchBottom=82,Height=SearchBottom-Y,TitleX=311,TitleY=45,
         TitleHeight=28,Toolbar=160,MinTitle=WeChatComposerLayout.MinFrameWidth-TitleX-Toolbar,
         MaxTitle=WeChatComposerLayout.MaxFrameWidth-TitleX-Toolbar;
     internal static int TitleWidth(int frameWidth) => Math.Clamp(frameWidth-TitleX-Toolbar,MinTitle,MaxTitle);
@@ -44,7 +48,7 @@ internal sealed record WeChatDraftHeader(bool SearchActive,byte[] Title)
     static T Sample<T>(Bitmap frame,Func<int[],T> read,T unavailable)
     {
         int w=frame.Width,h=frame.Height;
-        // With a 321-pixel title this scan exceeds the large object threshold.
+        // With wider titles this scan exceeds the large object threshold.
         // Rent a scratch buffer and scrub it (including unused capacity).
         int[] pixels=ArrayPool<int>.Shared.Rent(w*h);
         try
