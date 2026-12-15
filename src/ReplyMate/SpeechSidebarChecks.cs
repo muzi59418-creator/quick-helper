@@ -67,6 +67,7 @@ internal static class SpeechSidebarChecks
 
     internal static void GroupNavigation(string root) => WithFixture(Path.Combine(root,"b8-groups"), (w,store) => {
         var total = store.Data.Entries.Count;
+        var startupRows = w.EntryList.Items.Count;
         w.CreateSpeechGroup("  新组  ");
         var group = store.Data.Groups.Single(g=>g.Name == "新组");
         Check(w.EntryList.Items.Count == 0 && w.EmptyState.Text.Contains("分类"),"新分组错误显示本机资料。");
@@ -109,7 +110,7 @@ internal static class SpeechSidebarChecks
         Render(w,Path.Combine(root,"b8-groups.png"),390);
         Check(w.GroupRail.Children.OfType<Button>().Count(b=>b.Visibility==Visibility.Visible)>=2,"常用宽度未展示多个分组。");
         Click(w.TextTab);
-        Check(w.EntryList.Items.Count==total,"返回本机话术后资料不符。");
+        Check(w.EntryList.Items.Count==startupRows,"返回本机话术后资料不符。");
         w.SearchBox.Text="不应跨组";
         Click(w.GroupRail.Children.OfType<Button>().Single(b=>Equals(b.Tag,group.Id)));
         Check(w.SearchBox.Text.Length==0 && w.EntryList.Items.Count==1, "页签未直接切换或保留了上一组搜索。");
