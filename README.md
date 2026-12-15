@@ -2,12 +2,12 @@
   <img src="src/ReplyMate/Assets/quick-helper.png" width="96" alt="回复小精灵图标">
   <h1>回复小精灵</h1>
   <p>在 Windows 本地整理常用话术、图片和附件，聊天时快速查找与复用。</p>
-  <p><strong>当前预览版：0.2.6-preview.19</strong> · <a href="CHANGELOG.md">查看版本更新记录</a></p>
+  <p><strong>当前预览版：0.2.6-preview.20</strong> · <a href="CHANGELOG.md">查看版本更新记录</a></p>
 </div>
 
 ## 下载试用
 
-[下载 Windows x64 预览版](https://github.com/muzi59418-creator/quick-helper/releases/tag/v0.2.6-preview.19)。解压后运行 `Start-Preview.cmd`。这是独立免安装测试版，无需另外安装 .NET；同目录 `PreviewData` 保存话术，首次试用不会覆盖其他目录中的版本。升级前请先备份话术与附件。
+[下载 Windows x64 预览版](https://github.com/muzi59418-creator/quick-helper/releases/tag/v0.2.6-preview.20)。解压后运行 `Start-Preview.cmd`。这是独立免安装测试版，无需另外安装 .NET；同目录 `PreviewData` 保存话术，首次试用不会覆盖其他目录中的版本。升级前请先备份话术与附件。
 
 ## 能做什么
 
