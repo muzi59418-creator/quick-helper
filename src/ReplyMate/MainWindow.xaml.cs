@@ -833,8 +833,8 @@ public partial class MainWindow : Window
                     ? DraftEvent.Unconfirmed : DraftEvent.Blocked);
             if (guard.ClipboardBlock != PreviewClipboard.RestoreIssue &&
                 (!ReferenceEquals(listDraft,guard) || !ReferenceEquals(target,destination))) return;
-            Status(attempted && guard.UsedDirectInput ? "已尝试直接输入，未改剪贴板。请核对微信草稿，未发送。" :
-                attempted ? "已尝试整段填入，请核对" + guard.AppLabel + "草稿，未发送。" :
+            // A native dispatch count confirms delivery to Windows, not exact draft contents.
+            Status(attempted ? "请核对消息输入框，未发送。" :
                 WeChatQaClipboard.Unconfirmed(guard.ClipboardBlock)
                     ? guard.ClipboardBlock + "，未发送。" :
                 (guard.ClipboardBlock ?? "未核对到测试窗口和光标") + "，未填入、未发送。");

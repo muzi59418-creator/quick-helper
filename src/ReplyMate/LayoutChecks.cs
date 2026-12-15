@@ -27,6 +27,20 @@ public static class LayoutChecks
             if (list.Items.Count != expectedCount || displayedRows == 0 || displayedRows >= expectedCount / 4)
                 throw new InvalidOperationException($"列表共有 {list.Items.Count} 项却生成了 {displayedRows} 行界面控件。");
 
+            if (ScrollViewer.GetVerticalScrollBarVisibility(list) != ScrollBarVisibility.Hidden ||
+                ScrollViewer.GetVerticalScrollBarVisibility(window.SearchResultsList) != ScrollBarVisibility.Auto)
+                throw new InvalidOperationException("Only the main list should hide its scrollbar.");
+            var row = (ListBoxItem)list.ItemContainerGenerator.ContainerFromIndex(0);
+            var glyph = Descendants(row).OfType<System.Windows.Shapes.Path>().Single(p => p.Name == "SpeechRowGlyph");
+            if (glyph.Data == null || glyph.Data.Bounds.IsEmpty || glyph.ActualWidth <= 0)
+                throw new InvalidOperationException("Plain-text book glyph did not render as a vector.");
+            var scroll = Descendants(list).OfType<ScrollViewer>().First();
+            scroll.ScrollToEnd();
+            root.UpdateLayout();
+            if (scroll.VerticalOffset <= 0)
+                throw new InvalidOperationException("The main list no longer scrolls.");
+            scroll.ScrollToHome();
+            root.UpdateLayout();
             var search = (TextBox)window.FindName("SearchBox");
             search.Text = searchTerm;
             var matches = window.SearchResultsList;

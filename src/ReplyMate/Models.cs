@@ -111,6 +111,12 @@ public sealed class Entry
             return preview.ToString();
         }
     }
+    // Vector shapes remain stable on Windows even when optional icon fonts are missing.
+    [JsonIgnore] public string SpeechIconGeometry => Parts.Any(p => p.Kind == "file")
+        ? "M3,1 L9,1 L13,5 L13,15 L3,15 Z M9,1 L9,5 L13,5 M5,9 L11,9 M5,12 L11,12"
+        : Parts.Any(p => p.Kind == "image")
+            ? "M1,2 L15,2 L15,14 L1,14 Z M1,12 L5,8 L8,11 L11,7 L15,11 M5,5 L6,5"
+            : "M8,4 C6,2 3,2 1,3 L1,13 C3,12 6,12 8,14 C10,12 13,12 15,13 L15,3 C13,2 10,2 8,4 Z M8,4 L8,14";
     [JsonIgnore] public string SearchGlyph => Parts.Any(p => p.Kind == "file") ? "\uE723"
         : Parts.Any(p => p.Kind == "image") ? "\uEB9F" : "\uE8A5";
     string RowSummary(bool inlineMarkers)

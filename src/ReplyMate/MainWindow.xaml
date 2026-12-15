@@ -164,6 +164,16 @@
     </ControlTemplate.Triggers>
    </ControlTemplate></Setter.Value></Setter>
   </Style>
+  <Style x:Key="SpeechContentGlyph" TargetType="Path">
+   <Setter Property="Width" Value="15"/>
+   <Setter Property="Height" Value="15"/>
+   <Setter Property="StrokeThickness" Value="1.35"/>
+   <Setter Property="Stroke" Value="{DynamicResource RowIcon}"/>
+   <Setter Property="StrokeLineJoin" Value="Round"/>
+   <Setter Property="Stretch" Value="Uniform"/>
+   <Setter Property="VerticalAlignment" Value="Center"/>
+   <Setter Property="Data" Value="{Binding SpeechIconGeometry}"/>
+  </Style>
   <Style x:Key="SidebarEntry" TargetType="ListBoxItem" BasedOn="{StaticResource {x:Type ListBoxItem}}">
    <Setter Property="Margin" Value="0,0,0,1"/><Setter Property="Padding" Value="17,3,5,3"/><Setter Property="MinHeight" Value="36"/>
    <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem">
@@ -219,7 +229,7 @@
     </Border>
     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"><WrapPanel x:Name="CategoryRail" Background="Transparent" Margin="5,5,1,1" AutomationProperties.Name="快捷分类"/></ScrollViewer>
     <Grid Grid.Row="2" ClipToBounds="True">
-     <ListBox x:Name="EntryList" SelectionChanged="Entry_Changed" MouseDoubleClick="Entry_DoubleClick" ScrollViewer.CanContentScroll="True" VirtualizingPanel.VirtualizationMode="Recycling" AutomationProperties.Name="话术列表" ItemContainerStyle="{StaticResource SidebarEntry}" Background="{DynamicResource ListPaper}">
+     <ListBox x:Name="EntryList" ScrollViewer.VerticalScrollBarVisibility="Hidden" SelectionChanged="Entry_Changed" MouseDoubleClick="Entry_DoubleClick" ScrollViewer.CanContentScroll="True" VirtualizingPanel.VirtualizationMode="Recycling" AutomationProperties.Name="话术列表" ItemContainerStyle="{StaticResource SidebarEntry}" Background="{DynamicResource ListPaper}">
       <ListBox.Resources>
        <DataTemplate DataType="{x:Type local:Entry}">
         <Grid Margin="-16,0,0,0">
@@ -233,7 +243,7 @@
                 StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="16" Height="14"
                 HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Hidden" IsHitTestVisible="False"/>
          </Border>
-         <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding SearchGlyph}" FontSize="14" Width="15" Margin="4,0,7,0" Foreground="{DynamicResource RowIcon}" VerticalAlignment="Center"/>
+         <Path x:Name="SpeechRowGlyph" Style="{StaticResource SpeechContentGlyph}" Margin="4,0,7,0"/>
          <Border x:Name="EntryFillZone" Background="Transparent"><TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"><Run Text="{Binding Title, Mode=OneWay}" Background="{Binding TitleColor, Converter={StaticResource SpeechTitleBrush}}" Style="{StaticResource SpeechTitle}"/><Run Text="  "/><Run Text="{Binding SearchSummary, Mode=OneWay}" Foreground="{DynamicResource RowInk}"/></TextBlock></Border>
         </DockPanel>
         </Grid>
@@ -307,8 +317,7 @@
                    StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="16" Height="14"
                    HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
             </Border>
-            <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding SearchGlyph}" FontSize="14" Margin="1,0,6,0"
-                       Foreground="{DynamicResource RowIcon}" VerticalAlignment="Center"/>
+            <Path x:Name="SpeechRowGlyph" Style="{StaticResource SpeechContentGlyph}" Margin="1,0,6,0"/>
             <TextBlock x:Name="ResultNumber" Margin="0,0,5,0" Foreground="{DynamicResource RowInk}" VerticalAlignment="Center"
                        Text="{Binding Path=(ItemsControl.AlternationIndex), RelativeSource={RelativeSource AncestorType=ListBoxItem}, Converter={StaticResource SearchRowNumber}}"/>
             <Border x:Name="EntryFillZone" Background="Transparent"><TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"><Run Text="{Binding Title, Mode=OneWay}" Background="{Binding TitleColor, Converter={StaticResource SpeechTitleBrush}}" Style="{StaticResource SpeechTitle}"/><Run Text="  "/><Run Text="{Binding SearchSummary, Mode=OneWay}" Foreground="{DynamicResource RowInk}"/></TextBlock></Border>

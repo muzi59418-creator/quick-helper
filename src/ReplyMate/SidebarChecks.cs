@@ -85,7 +85,8 @@ internal static class SidebarChecks
         Require(combined.SearchSummary=="【图】 【本地文件】 甲 乙", "Markers must precede the preview without repeated types");
         Require(((Entry)results.Items[3]).SearchSummary=="【图】" &&
             ((Entry)results.Items[4]).SearchSummary=="【本地文件】" &&
-            ((Entry)results.Items[3]).SearchGlyph!=((Entry)results.Items[4]).SearchGlyph, "附件类型或摘要标识错误。");
+            ((Entry)results.Items[3]).SpeechIconGeometry!=((Entry)results.Items[4]).SpeechIconGeometry &&
+            ((Entry)results.Items[3]).SpeechIconGeometry!=new Entry { Parts = new() { new() { Text = "https://example.invalid/" } } }.SpeechIconGeometry, "附件类型或摘要标识错误。");
         var row = (ListBoxItem)results.ItemContainerGenerator.ContainerFromIndex(0);
         w.SelectEntryMenuTarget(Walk(row).OfType<TextBlock>().First());
         w.BuildEntryMenu();
