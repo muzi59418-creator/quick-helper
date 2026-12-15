@@ -86,6 +86,17 @@ internal static class WechatMixedDraft
         });
     }
 
+    internal static string Notice(Entry row,bool attempted,string? issue)
+    {
+        var kind=row.Parts.All(p=>p.Kind=="image") ? "图片" : "图文";
+        if (attempted) return $"请核对{kind}草稿，未发送。";
+        // Only the exact preflight refusal proves zero dispatch. Other errors,
+        // including a failure on a later segment, can leave a partial draft.
+        if (issue==PreviewClipboard.Unsupported)
+            return $"{issue}。{kind}未填入、未发送。";
+        return (issue ?? $"当前微信版本不支持{kind}填入") + "，未发送。";
+    }
+
     internal static async Task<string?> FillOrdered(IReadOnlyList<Part> ordered,Func<bool> safe,Func<Part,Task<string?>> paste)
     {
         if(ordered.Count is <1 or >MaxParts || !ordered.Any(p=>p.Png!=null) || ordered.Any(p=>(p.Text==null)==(p.Png==null)))
@@ -94,6 +105,8 @@ internal static class WechatMixedDraft
         {
             if(!safe()) return i==0 ? "会话或光标已变化，未填入" : "图文只尝试填入前 "+i+" 段，请核对草稿";
             var issue=await paste(ordered[i]);
+            if(i>0 && issue==PreviewClipboard.Unsupported)
+                return $"第 {i+1} 段因剪贴板保护停止，前 {i} 段可能已填入，请先核对草稿";
             if(issue!=null)
                 return i==0 ? issue : "图文已停止（第 "+(i+1)+" 段），请核对草稿后再试：" + issue;
         }

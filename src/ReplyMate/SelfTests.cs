@@ -18,6 +18,7 @@ public static class SelfTests
         void Test(string name, Action action) { try { action(); results.Add(new { name, passed = true, error = "" }); } catch (Exception ex) { failed++; results.Add(new { name, passed = false, error = ex.ToString() }); } }
         void Assert(bool condition, string message = "断言失败") { if (!condition) throw new Exception(message); }
         void Throws(Action action) { bool thrown = false; try { action(); } catch { thrown = true; } Assert(thrown,"预期拒绝操作，但操作成功了"); }
+        Test("剪贴板保护：纯图、图文与中断后部分草稿提示不混淆", PreviewClipboardChecks.Notices);
         Test("微信图文草稿按文图文顺序执行，停在失败段且不重试", () => {
             var observed=new List<string>();
             var raster=Enumerable.Repeat(unchecked((int)0xfff5f5f5),120*130).ToArray();

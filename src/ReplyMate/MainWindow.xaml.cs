@@ -838,9 +838,7 @@ public partial class MainWindow : Window
             }
             bool attempted=await weChatQa.TryFillMixed(()=>WechatMixedDraft.Prepare(row,store.AssetPath),()=>ReferenceEquals(selectedTarget,target) &&
                 !modal && row.DeletedAt==null && !dragInProgress);
-            Status(attempted ? "请核对图文草稿，未发送。" :
-                (weChatQa.ClipboardBlock == PreviewClipboard.Unsupported ? "已保留剪贴板里的内容，本次图文未填入" :
-                 weChatQa.ClipboardBlock ?? "当前微信版本不支持图文填入") + "，未发送。");
+            Status(WechatMixedDraft.Notice(row,attempted,weChatQa.ClipboardBlock));
         }
         catch(Exception ex) when(ex is InvalidDataException or IOException or NotSupportedException or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
         { Status("图文未填入：" + (ex is InvalidDataException ? ex.Message : "有图片无法读取，请检查这个话术里的图片。") + " 未发送。"); }

@@ -111,6 +111,22 @@ internal static class PreviewClipboardChecks
         }
     }
 
+    internal static void Notices()
+    {
+        var picture=new Entry{Parts=new(){new(){Kind="image"}}};
+        var mixed=new Entry{Parts=new(){new(){Text="合成"},new(){Kind="image"}}};
+        var blocked=PreviewClipboard.Unsupported;
+        Check(WechatMixedDraft.Notice(picture,false,blocked).Contains("图片未填入、未发送"));
+        Check(WechatMixedDraft.Notice(mixed,false,blocked).Contains("图文未填入、未发送"));
+        Check(!WechatMixedDraft.Notice(picture,false,PreviewClipboard.RestoreIssue).Contains("未填入"));
+        WechatMixedDraft.Part[] plan=[new("合成",null),new(null,[1])];
+        var issue=WechatMixedDraft.FillOrdered(plan,()=>true,
+            part=>Task.FromResult(part.Text!=null ? null : blocked)).GetAwaiter().GetResult();
+        var result=WechatMixedDraft.Notice(mixed,false,issue);
+        Check(result.Contains("第 2 段") && result.Contains("可能已填入") && result.Contains("未发送") &&
+            !result.Contains("未填入") && !result.Contains("再试"));
+    }
+
     internal static void Run(Action<string,Action> test)
     {
         test("微信整段草稿：链接、五行中文、空行及表情一次粘贴，原格式按序逐字节恢复", () => {

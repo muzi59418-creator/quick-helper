@@ -54,7 +54,7 @@ internal static class WeChatQaClipboard
         Func<bool> hasCaret, Func<bool> modifierHeld, Func<string,uint> type, Func<int,Task> delay)
     {
         if (text == null) return "剪贴板含非文字内容，已保留";
-        if (!CanTypePreviewLine(text)) return "请先复制纯文字再填入多行或特殊字符，已保留剪贴板";
+        if (!CanTypePreviewLine(text)) return "这段文字不能逐字输入，已保留剪贴板";
         for (int i = 0; i < 14; i++)
         {
             if (!safe()) return "微信会话、焦点或剪贴板已变化";
