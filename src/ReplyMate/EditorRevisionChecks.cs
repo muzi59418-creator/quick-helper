@@ -5,6 +5,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -73,8 +74,7 @@ internal static class EditorRevisionChecks
             Require(titleBounds.Right < chipBounds.Left && titleBounds.Top <= chipBounds.Top &&
                     titleBounds.Bottom >= chipBounds.Bottom && chipBounds.Right <= editor.MinWidth, "色块未对齐标题框右侧");
             input.Text = "自定义色";
-            var text = all.OfType<TextBox>().Single(t => t.Tag is ContentPart);
-            text.Text = "彩虹测试";
+            editor.InsertInline("彩虹测试");
             editor.SetTitleColor("#ec1Dab");
             Require(Equals(color.Content, "✓"), "自定义色未显示选中");
             var saved = editor.SaveDraft(); editor.Close();
@@ -84,146 +84,88 @@ internal static class EditorRevisionChecks
         }
     });
 
+    static RichTextBox Body(EntryEditor editor) => Controls(Arrange(editor)).OfType<RichTextBox>().Single();
+    static DataObject Pixel()
+    {
+        var data = new DataObject();
+        data.SetImage(BitmapSource.Create(1,1,96,96,PixelFormats.Bgr32,null,new byte[]{50,80,180,0},4));
+        return data;
+    }
+
     internal static void PasteDropAndRemove(string root) => WithWindows(() =>
     {
         var store = new LibraryStore(Path.Combine(root,"revision-input"));
-        var path = Path.Combine(root,"模拟附件.txt"); File.WriteAllText(path, "仅用于验收");
-        foreach (bool newItem in new[] {true,false})
-        {
-            var cat = store.Data.Categories[0].Id;
-            var old = new Entry { CategoryId = cat, Title = "旧话术", Parts = new() { new() { Text = "旧正文" } } };
-            var editor = new EntryEditor(store,newItem ? null : old,cat);
-            var frame = Arrange(editor);
-            var title = Controls(frame).OfType<TextBox>().Single(t => t.Tag == null);
-            title.Text = "图文附件验证";
-            var body = Controls(frame).OfType<TextBox>().Single(t => t.Tag is ContentPart);
-            body.Text = "甲乙"; body.Select(1,0);
-            var text = new DataObject(); text.SetText("文字");
-            Require(!editor.TryPasteAttachment(body, text), "纯文本不应被图片分支接管");
-            var img = new DataObject();
-            img.SetImage(BitmapSource.Create(1,1,96,96,PixelFormats.Bgr32,null,new byte[] { 50,80,180,0 },4));
-            Require(!editor.TryPasteAttachment(title, img) && editor.TryPasteAttachment(body, img), "图片粘贴目标错误");
-            var dropped = new DataObject(DataFormats.FileDrop,new[] { path });
-            editor.DropAttachments(dropped);
-            frame = Arrange(editor);
-            var sections = Controls(frame).OfType<EditorSections>().Single().Children.OfType<Border>().ToArray();
-            Require(sections.Select(b => (string)b.Tag).SequenceEqual(new[] { "text","image","file","text" }) &&
-                    sections[0].ActualHeight < sections[^1].ActualHeight, "图文分段顺序或末段填充不正确");
-            var remove = Controls(sections[2]).OfType<Button>().Single(b => Equals(b.ToolTip, "移除这一段"));
-            remove.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Require(File.Exists(path), "删除草稿分段不能删除附件源文件");
-            editor.DropAttachments(dropped);
-            var saved = editor.SaveDraft(); editor.Close();
-            var entry = new LibraryStore(store.Root).Data.Entries.Single(x => x.Id == saved.Id);
-            Require(entry.Parts.Select(p => p.Kind).SequenceEqual(new[] { "text","image","text","file" }) &&
-                    entry.Parts[0].Text == "甲" && entry.Parts[2].Text == "乙" &&
-                    File.Exists(store.AssetPath(entry.Parts[1])) && File.ReadAllText(store.AssetPath(entry.Parts[3])) == "仅用于验收",
-                    "移除分段、再拖入文件后，持久化正文、图片或附件丢失");
-        }
+        var file = Path.Combine(root,"模拟附件.txt"); File.WriteAllText(file,"仅用于验收");
+        var cat = store.Data.Categories[0].Id;
+        var editor = new EntryEditor(store,new Entry { Title="图文附件", CategoryId=cat, Parts=new(){new(){Text="甲乙"}} },cat);
+        var body = Body(editor);
+        var run = (Run)((Paragraph)body.Document.Blocks.FirstBlock).Inlines.FirstInline;
+        var caret = run.ContentStart.GetPositionAtOffset(1)!;
+        body.Selection.Select(caret,caret);
+        Require(!editor.TryPasteAttachment(body,new DataObject(DataFormats.UnicodeText,"文字")),"纯文字不应当成附件");
+        Require(editor.TryPasteAttachment(body,Pixel()),"内联图片未接受");
+        var drop = new DataObject(DataFormats.FileDrop,new[]{file});
+        editor.DropAttachments(drop);
+        var row = Controls(Arrange(editor)).OfType<Border>().Single(b=>Equals(b.Tag,"file"));
+        Controls(row).OfType<Button>().Single(b=>Equals(b.ToolTip,"移除附件")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Require(File.Exists(file) && !Controls(Arrange(editor)).OfType<Border>().Any(b=>Equals(b.Tag,"file")),"附件不应删除原文件或残留行");
+        editor.DropAttachments(drop);
+        var saved = editor.SaveDraft(); editor.Close();
+        var actual = new LibraryStore(store.Root).Data.Entries.Single(e=>e.Id==saved.Id).Parts;
+        Require(actual.Select(p=>p.Kind).SequenceEqual(new[]{"text","image","text","file"}) &&
+            actual[0].Text=="甲" && actual[2].Text=="乙" &&
+            File.Exists(store.AssetPath(actual[1])) && File.ReadAllText(store.AssetPath(actual[3]))=="仅用于验收","图文与文件顺序错误");
     });
 
     internal static void ImageOnly(string root) => WithWindows(() =>
     {
-        var store = new LibraryStore(Path.Combine(root, "image-only"));
-        var assets = new EditorAssets(store);
-        var banner = ThemeResources.Scene(Preferences.ForestTheme).Header;
-        var original = assets.AddImage(new CroppedBitmap(banner, new Int32Rect(0,0,
-            Math.Min(banner.PixelWidth,banner.PixelHeight*16/9),banner.PixelHeight)));
-        var entry = store.SaveEntry(new Entry {
-            Title = "图片话术示例", CategoryId = store.Data.Categories[0].Id, Parts = new() { original }
-        },Array.Empty<Category>(),null);
-        assets.FinishDraft();
-        var originalBytes = File.ReadAllBytes(store.AssetPath(original));
-        Entry Read(LibraryStore library) => library.Data.Entries.Single(e => e.Id == entry.Id);
-        EntryEditor Open(LibraryStore library) => new(library, Read(library), entry.CategoryId);
-        TextBox[] Inputs(EntryEditor editor) => Controls(Arrange(editor)).OfType<TextBox>().Where(t=>t.Tag is ContentPart).ToArray();
-        store = new LibraryStore(store.Root);
-        LayoutChecks.CheckDialog(Open(store),560,450,Path.Combine(root,"image-edit-min.png"),"图片","添加分段","确定","取消");
-        LayoutChecks.CheckDialog(Open(store),600,620,Path.Combine(root,"image-edit.png"),"图片","添加分段","确定","取消");
-
-        var editor = Open(store);
-        var small = Arrange(editor,560,450);
-        var scroller = Controls(small).OfType<ScrollViewer>().Single(s=>s.Content is EditorSections);
-        Require(scroller.ScrollableHeight < 1, "最小编辑窗口不应裁切图后输入区。");
-        var boxes = Inputs(editor);
-        var picture = Controls((FrameworkElement)editor.Content).OfType<Image>().Single(i=>i.Source!=null);
-        Require(boxes.Length==2 && boxes.All(t=>t.Text.Length==0 && t.Focusable && t.IsHitTestVisible && t.ActualHeight>20) &&
-            boxes[0].TranslatePoint(new Point(0,boxes[0].ActualHeight),picture).Y<=0 &&
-            boxes[1].TranslatePoint(new Point(),picture).Y>=picture.ActualHeight,
-            "重开纯图没有可输入的图前、图后编辑区。");
-        Controls((FrameworkElement)editor.Content).OfType<Button>().Single(b=>AutomationProperties.GetName(b)=="添加分段")
-            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Require(Inputs(editor).Length==2,"添加分段重复产生空行。");
-        editor.SaveDraft(); editor.Close();
-        store = new LibraryStore(store.Root);
-        var only = Read(store).Parts;
-        Require(only.Count==1 && only[0].Asset==original.Asset && File.ReadAllBytes(store.AssetPath(only[0])).SequenceEqual(originalBytes),
-            "直接保存纯图产生了空文字或改变了图片。");
-
-        editor = Open(store);
-        boxes = Inputs(editor);
-        boxes[0].Text = "活动预览";
-        boxes[1].Text = "详情见下图";
-        boxes[1].Select(boxes[1].Text.Length,0);
-        var pasted = new DataObject();
-        pasted.SetImage(ThemeResources.Scene(Preferences.SakuraTheme).Header);
-        Require(editor.TryPasteAttachment(boxes[1],pasted),"图后编辑框不能粘贴第二张图片。");
-        Inputs(editor)[^1].Text = "欢迎体验";
-        editor.SaveDraft(); editor.Close();
-        store = new LibraryStore(store.Root);
-        var mixed = Read(store).Parts;
-        Require(mixed.Select(p=>p.Kind).SequenceEqual(new[]{"text","image","text","image","text"}) &&
-            mixed[0].Text=="活动预览" && mixed[1].Asset==original.Asset && mixed[2].Text=="详情见下图" &&
-            mixed[3].Asset!=original.Asset && mixed[4].Text=="欢迎体验", "重开后图文顺序或图片标识错误。");
-        var backup = Path.Combine(root,"image-edit.zip");
-        store.Backup(backup);
-        var restored = new LibraryStore(Path.Combine(root,"image-restored"));
-        restored.Restore(backup);
-        var result = Open(restored);
-        Require(Inputs(result).Select(t=>t.Text).SequenceEqual(new[]{"活动预览","详情见下图","欢迎体验"}) &&
-            Controls((FrameworkElement)result.Content).OfType<Image>().Count(i=>i.Source!=null)==2 &&
-            Read(restored).Parts.Select(p=>p.Kind).SequenceEqual(mixed.Select(p=>p.Kind)) &&
-            Read(restored).Parts.Zip(mixed).Where(pair=>pair.First.Kind=="image").All(pair=>
-                File.ReadAllBytes(restored.AssetPath(pair.First)).SequenceEqual(File.ReadAllBytes(store.AssetPath(pair.Second)))),
-            "跨目录备份还原丢失内容或未显示原图。");
-        result.Close();
-        LayoutChecks.CheckDialog(Open(restored),600,620,Path.Combine(root,"image-edit-mixed.png"),"图片","添加分段","确定","取消");
+        var store = new LibraryStore(Path.Combine(root,"image-only"));
+        var cat = store.Data.Categories[0].Id;
+        var editor = new EntryEditor(store,new Entry { Title="纯图", CategoryId=cat },cat);
+        Require(editor.TryPasteAttachment(Body(editor),Pixel()),"不能插入纯图");
+        var saved = editor.SaveDraft(); editor.Close();
+        var image = saved.Parts.Single();
+        var bytes = File.ReadAllBytes(store.AssetPath(image));
+        editor = new EntryEditor(store,saved,cat);
+        var body = Body(editor);
+        var inline = (InlineUIContainer)((Paragraph)body.Document.Blocks.FirstBlock).Inlines.FirstInline;
+        body.CaretPosition = inline.ElementStart.GetInsertionPosition(LogicalDirection.Backward);
+        editor.InsertInline("图前");
+        body.CaretPosition = inline.ElementEnd.GetInsertionPosition(LogicalDirection.Forward);
+        editor.InsertInline("图后");
+        saved = editor.SaveDraft(); editor.Close();
+        Require(saved.Parts.Select(p=>p.Kind).SequenceEqual(new[]{"text","image","text"}) &&
+            saved.Parts[0].Text=="图前" && saved.Parts[2].Text=="图后" && saved.Parts[1].Asset==image.Asset,"纯图不能原位增补图文");
+        var backup = Path.Combine(root,"rich-editor.zip"); store.Backup(backup);
+        var restored = new LibraryStore(Path.Combine(root,"rich-restored")); restored.Restore(backup);
+        var actual = restored.Data.Entries.Single(e=>e.Id==saved.Id);
+        Require(actual.Parts[1].Kind=="image" && File.ReadAllBytes(restored.AssetPath(actual.Parts[1])).SequenceEqual(bytes),"备份破坏原图");
+        LayoutChecks.CheckDialog(new EntryEditor(restored,actual,cat),560,450,Path.Combine(root,"rich-editor-min.png"),"图片","文件","取消","确定");
     });
 
     internal static void InsertBeforePicture(string root) => WithWindows(() =>
     {
-        var store = new LibraryStore(Path.Combine(root, "image-first"));
+        var store = new LibraryStore(Path.Combine(root,"rich-legacy"));
+        var cat = store.Data.Categories[0].Id;
         var assets = new EditorAssets(store);
-        var image = assets.AddImage(ThemeResources.Scene(Preferences.ForestTheme).Header);
-        var saved = store.SaveEntry(new Entry { Title="图片顺序验证", CategoryId=store.Data.Categories[0].Id,
-            Parts = new() { image } },Array.Empty<Category>(),null);
+        var a = assets.AddImage(ThemeResources.Scene(Preferences.ForestTheme).Header);
+        var b = assets.AddImage(ThemeResources.Scene(Preferences.SakuraTheme).Header);
+        var path = Path.Combine(root,"旧文件.txt"); File.WriteAllText(path,"原始附件");
+        var f = assets.Import(path,"file");
+        var saved = store.SaveEntry(new Entry { Title="旧混排", CategoryId=cat, Parts=new(){new(){Text="旧正文"},a,f,b,new(){Text="旧结尾"}} },Array.Empty<Category>(),null);
         assets.FinishDraft();
-        var editor = new EntryEditor(store,saved,saved.CategoryId);
-        TextBox[] Inputs() => Controls(Arrange(editor)).OfType<TextBox>().Where(t=>t.Tag is ContentPart).ToArray();
-        var data = new DataObject();
-        data.SetImage(ThemeResources.Scene(Preferences.SakuraTheme).Header);
-        Require(editor.TryPasteAttachment(Inputs()[0],data),"空的图前框不能粘图。");
-        var file = Path.Combine(root,"图片说明.txt");
-        File.WriteAllText(file,"图间拖入文件");
-        editor.DropAttachments(new DataObject(DataFormats.FileDrop,new[]{file}));
-        editor.SaveDraft(); editor.Close();
-        store = new LibraryStore(store.Root);
-        var actual = store.Data.Entries.Single(x=>x.Id==saved.Id);
-        Require(actual.Parts.Select(p=>p.Kind).SequenceEqual(new[]{"image","file","image"}) &&
-            actual.Parts[0].Asset!=image.Asset && actual.Parts[2].Asset==image.Asset &&
-            File.ReadAllText(store.AssetPath(actual.Parts[1]))=="图间拖入文件","图前粘贴或拖入时发生位置偏移。");
-        editor = new EntryEditor(store,actual,saved.CategoryId);
-        var filePart = Controls(Arrange(editor)).OfType<Border>().Single(b=>Equals(b.Tag,"file"));
-        Controls(filePart).OfType<Button>().Single(b=>Equals(b.ToolTip,"移除这一段")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        var fields = Inputs();
-        Require(fields.Length==3,"连续图片之间没有恢复输入区。");
-        fields[1].Text="图片之间";
-        editor.SaveDraft(); editor.Close();
-        var final = new LibraryStore(store.Root).Data.Entries.Single(x=>x.Id==saved.Id);
-        Require(final.Parts.Select(p=>p.Kind).SequenceEqual(new[]{"image","text","image"}) &&
-            final.Parts[1].Text=="图片之间" && final.Parts[2].Asset==image.Asset,"保存时丢失图间文字或保留空段。");
+        var editor = new EntryEditor(store,saved,cat);
+        var unchanged = editor.SaveDraft(); editor.Close();
+        Require(unchanged.Parts.Select(x=>(x.Kind,x.Text,x.Asset)).SequenceEqual(saved.Parts.Select(x=>(x.Kind,x.Text,x.Asset))),"打开保存改变旧版图文或附件顺序");
+        editor = new EntryEditor(store,unchanged,cat);
+        var body = Body(editor);
+        var image = (InlineUIContainer)((Paragraph)body.Document.Blocks.OfType<Paragraph>().Last(p=>p.Inlines.FirstInline is InlineUIContainer)).Inlines.FirstInline;
+        body.CaretPosition = image.ElementStart.GetInsertionPosition(LogicalDirection.Backward);
+        Require(editor.TryPasteAttachment(body,Pixel()),"不能在旧图之前插入图片");
+        unchanged = editor.SaveDraft(); editor.Close();
+        var imgs = unchanged.Parts.Where(p=>p.Kind=="image").ToArray();
+        Require(imgs.Length==3 && imgs[0].Asset==a.Asset && imgs[2].Asset==b.Asset && unchanged.Parts.Any(p=>p.Asset==f.Asset),"图间插入或旧附件保留失败");
     });
-
     internal static void DialogThemes(string root) => WithWindows(() =>
     {
         var store = new LibraryStore(Path.Combine(root,"revision-theme"));

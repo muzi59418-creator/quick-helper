@@ -373,12 +373,12 @@ public static class SelfTests
             LayoutChecks.CheckDialog(new EntryEditor(s,null,s.Data.Categories[0].Id),480,510,Path.Combine(root,"editor-min.png"),"＋ 新建分类","自定义颜色","图片","确定","取消");
             int previewArg = Array.IndexOf(args,"--editor-preview");
             var preview = previewArg >= 0 && args.Length > previewArg + 1 ? args[previewArg + 1] : Path.Combine(root,"editor-preview.png");
-            LayoutChecks.CheckDialog(new EntryEditor(s,null,s.Data.Categories[0].Id),602,620,preview,"表情","日期","图片","自定义颜色","文件","添加分段","保存并继续新增","确定","取消");
+            LayoutChecks.CheckDialog(new EntryEditor(s,null,s.Data.Categories[0].Id),602,620,preview,"表情","日期","图片","自定义颜色","文件","保存并继续新增","确定","取消");
         });
         Test("新增及修改统一彩虹色板与自定义色，保留历史颜色和标签", () => EditorRevisionChecks.ColorsAndLayout(root));
-        Test("编辑框粘贴图片、拖入附件按光标分段，文本粘贴不拦截", () => EditorRevisionChecks.PasteDropAndRemove(root));
+        Test("富文本在光标处粘图，文件独立显示并可移除", () => EditorRevisionChecks.PasteDropAndRemove(root));
         Test("纯图话术重开支持图前、图后输入和续贴，空框不入库且备份能恢复", () => EditorRevisionChecks.ImageOnly(root));
-        Test("纯图话术支持图前粘图和图间拖入、移除文件再补文字", () => EditorRevisionChecks.InsertBeforePicture(root));
+        Test("旧话术图文与附件保持兼容，支持继续内联插图", () => EditorRevisionChecks.InsertBeforePicture(root));
         Test("八款插画主题同步到设置、编辑、分类与导入窗口", () => EditorRevisionChecks.DialogThemes(root));
         Test("搜索浮层保留原列表、前十条、编号、图文、显示全部、关闭与底部入口", () => SidebarChecks.SearchSheet(root));
         Test("八款插画主题的删除弹窗与默认取消保护", () => SidebarChecks.PromptThemes(root));
@@ -396,10 +396,10 @@ public static class SelfTests
             if(imageIndex>=0 && args.Length>imageIndex+1) entry.Parts.Insert(1,s.ImportAsset(args[imageIndex+1],"image"));
             var outputIndex=Array.IndexOf(args,"--edit-preview");
             var output=outputIndex>=0 && args.Length>outputIndex+1?args[outputIndex+1]:Path.Combine(root,"edit-reference.png");
-            LayoutChecks.CheckDialog(new EntryEditor(s,entry,entry.CategoryId),600,620,output,"表情","日期","图片","颜文字","文件","添加分段","取消","确定");
-            LayoutChecks.CheckDialog(new EntryEditor(s,entry,entry.CategoryId),560,450,Path.Combine(root,"edit-reference-min.png"),"图片","添加分段","取消","确定");
+            LayoutChecks.CheckDialog(new EntryEditor(s,entry,entry.CategoryId),600,620,output,"表情","日期","图片","颜文字","文件","取消","确定");
+            LayoutChecks.CheckDialog(new EntryEditor(s,entry,entry.CategoryId),560,450,Path.Combine(root,"edit-reference-min.png"),"图片","取消","确定");
         });
-        Test("新增话术可在光标插入表情与日期，并按段保存", () => LayoutChecks.CheckInlineComposer(new LibraryStore(Path.Combine(root,"composer-insert"))));
+        Test("新增话术可在光标插入表情并保存换行", () => LayoutChecks.CheckInlineComposer(new LibraryStore(Path.Combine(root,"composer-insert"))));
         Test("双击偏好可保存重开，旧设置兼容，未知值退回预览", () => {
             var s=new LibraryStore(Path.Combine(root,"doubleclick-settings"));
             foreach(var mode in new[]{"preview","copy","fill"}) { s.Change(d=>d.Settings.DoubleClickAction=mode); Assert(new LibraryStore(s.Root).Data.Settings.DoubleClickAction==mode); }

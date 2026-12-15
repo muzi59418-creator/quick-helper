@@ -166,37 +166,30 @@ public static class LayoutChecks
         Application.Current.ShutdownMode = ShutdownMode.OnExplicitShutdown;
         var editor = new EntryEditor(store,null,store.Data.Categories[0].Id);
         var root = (FrameworkElement)editor.Content;
-        TextBox? box = null;
+        RichTextBox? box = null;
         try
         {
             root.Measure(new Size(602,620)); root.Arrange(new Rect(0,0,602,620)); root.UpdateLayout();
-            box = Descendants(root).OfType<TextBox>().Single(b => b.Tag is ContentPart);
-            box.Text = "你好世界";
-            box.Select(2,0); editor.InsertInline("🙂");
-            if (box.Text != "你好🙂世界" || box.SelectionStart != 4)
-                throw new InvalidOperationException("表情未插在当前光标或光标位置不正确。");
-            box.Select(4,2); editor.InsertInline("2026/12/11");
-            if (box.Text != "你好🙂2026/12/11")
-                throw new InvalidOperationException("日期没有替换选中的文字。");
-            var add = Descendants(root).OfType<Button>().Single(b => Equals(b.Content,"添加分段"));
-            add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            root.UpdateLayout();
-            var bodies = Descendants(root).OfType<TextBox>().Where(b => b.Tag is ContentPart).ToList();
-            if (bodies.Count != 2 || bodies[0].Text != "你好🙂2026/12/11" || bodies[1].Text.Length != 0)
-                throw new InvalidOperationException("添加分段改变了原有正文或段落顺序。");
-            // Save via the existing continuous-add command to exercise the same Save() path and reset the fixture.
-            bodies[1].Text = "下一段";
+            box = Descendants(root).OfType<RichTextBox>().Single();
+            editor.InsertInline("你好世界");
+            var run = (System.Windows.Documents.Run)((System.Windows.Documents.Paragraph)box.Document.Blocks.FirstBlock).Inlines.FirstInline;
+            var middle = run.ContentStart.GetPositionAtOffset(2)!;
+            box.Selection.Select(middle,middle); editor.InsertInline("🙂");
+            if (!new System.Windows.Documents.TextRange(box.Document.ContentStart,box.Document.ContentEnd).Text.StartsWith("你好🙂世界"))
+                throw new InvalidOperationException("表情未插在当前光标。");
+            box.CaretPosition = box.Document.ContentEnd.GetInsertionPosition(System.Windows.Documents.LogicalDirection.Backward);
+            editor.InsertInline("\n下一段");
             var blue = Descendants(root).OfType<Button>().Single(b => Equals(b.ToolTip,"蓝色"));
             blue.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             if (!Equals(blue.Content,"✓")) throw new InvalidOperationException("色板未显示选中颜色。");
             var save = Descendants(root).OfType<Button>().Single(b => Equals(b.Content,"保存并继续新增"));
             save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            if (editor.SavedId != null || bodies[1].Text != "下一段")
+            if (editor.SavedId != null || !new System.Windows.Documents.TextRange(box.Document.ContentStart,box.Document.ContentEnd).Text.Contains("下一段"))
                 throw new InvalidOperationException("空标题未被拦截，或验证失败导致正文丢失。");
             Descendants(root).OfType<TextBox>().Single(b => b.Tag == null).Text = "表情与分段";
             save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var entry = store.Data.Entries.SingleOrDefault(e => e.Id == editor.SavedId);
-            if (entry == null || entry.PlainText != string.Join(Environment.NewLine,"你好🙂2026/12/11","下一段"))
+            if (entry == null || entry.PlainText.Replace("\r\n","\n") != "你好🙂世界\n下一段")
                 throw new InvalidOperationException("保存后正文或分段内容不一致。");
             if (new LibraryStore(store.Root).Data.Entries.Single(e => e.Id == entry.Id).TitleColor != "blue" || Equals(blue.Content,"✓"))
                 throw new InvalidOperationException("标题色未保存，或连续新增未恢复默认色。");
@@ -224,9 +217,8 @@ public static class LayoutChecks
                 root.Measure(new Size(636, 680));
                 root.Arrange(new Rect(0, 0, 636, 680));
                 root.UpdateLayout();
-                var text = Descendants(root).OfType<TextBox>().Single(box => box.Tag is ContentPart);
                 var save = Descendants(root).OfType<Button>().Single(button => Equals(button.Content, "保存并继续新增"));
-                text.Text = body;
+                editor.InsertInline(body);
                 Descendants(root).OfType<TextBox>().Single(box => box.Tag == null).Text = body;
                 save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                 if (editor.SavedId == null || store.Data.Entries.Single(e => e.Id == editor.SavedId).PlainText != body)

@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Text;
 using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
@@ -61,21 +63,16 @@ public sealed class EntryEditor : AppDialog
     readonly TextBox title = new();
     readonly ComboBox major = new() { DisplayMemberPath = "Name", SelectedValuePath = "Id" };
     readonly ComboBox minor = new() { DisplayMemberPath = "Name", SelectedValuePath = "Id" };
-    readonly EditorSections parts = new();
-    readonly ScrollViewer composeScroll = new()
-    {
-        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
-    };
+    readonly RichTextBox body = new() { AcceptsReturn = true, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+    readonly StackPanel fileRows = new();
+    readonly List<(ContentPart Part, int Slot)> files = new();
+    List<ContentPart> originalBody = new();
+    string renderedBody = "";
     readonly List<(Button Button, string Id)> colorButtons = new();
-    readonly List<TextBox> bodyInputs = new();
-    // Empty image-adjacent inputs belong to the view, not the stored speech.
-    readonly List<(ContentPart Part, string? Hint)> editorParts = new();
     readonly List<Category> pendingCategories = new();
     readonly string? editorGroupId;
     readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,5), Visibility = Visibility.Collapsed };
     Entry draft;
-    TextBox? lastBody;
     string? insertAfterId;
     string initial;
     bool committed;
@@ -101,34 +98,42 @@ public sealed class EntryEditor : AppDialog
         };
         Closed += (_, _) => editorAssets.FinishDraft();
 
-        // TextBox handles bubbling drops itself. Intercept files before its native text handler.
         AllowDrop = true;
         PreviewDragEnter += AcceptFiles;
         PreviewDragOver += AcceptFiles;
         PreviewDrop += (_, e) =>
         {
             if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-            AcceptFiles(this, e);
+            AcceptFiles(this,e);
             if (e.Effects != DragDropEffects.Copy) return;
-            var target = bodyInputs.FirstOrDefault(b => b.IsMouseOver);
-            if (target != null)
-            {
-                int index = target.GetCharacterIndexFromPoint(e.GetPosition(target), true);
-                target.CaretIndex = index < 0 ? target.Text.Length : index;
-                lastBody = target;
-            }
+            if (body.IsMouseOver && body.GetPositionFromPoint(e.GetPosition(body), true) is TextPointer at)
+                body.Selection.Select(at,at);
             DropAttachments(e.Data);
         };
-        // A bitmap-only clipboard disables TextBox's built-in Paste command. Capture Ctrl+V
-        // at the tunneling key event, but leave ordinary text and title pastes entirely native.
-        PreviewKeyDown += (_, e) =>
+        // Bitmap-only clipboard data can disable WPF's built-in Paste command.
+        body.PreviewKeyDown += (_, e) =>
         {
-            if (e.Key != Key.V || Keyboard.Modifiers != ModifierKeys.Control ||
-                Keyboard.FocusedElement is not TextBox { Tag: ContentPart } body || !bodyInputs.Contains(body)) return;
-            e.Handled = PasteFromClipboard(body);
+            if (e.Key != Key.V || Keyboard.Modifiers != ModifierKeys.Control) return;
+            try
+            {
+                if (Clipboard.GetDataObject() is IDataObject data)
+                    e.Handled = TryPasteAttachment(body,data);
+            }
+            catch (Exception ex) { ShowError("无法粘贴：" + ex.Message); e.Handled = true; }
         };
+        DataObject.AddPastingHandler(body, (_, e) =>
+        {
+            e.CancelCommand();
+            try
+            {
+                if (TryPasteAttachment(body, e.SourceDataObject)) return;
+                foreach (var format in new[] { DataFormats.UnicodeText, DataFormats.Text })
+                    if (e.SourceDataObject.GetDataPresent(format) && e.SourceDataObject.GetData(format) is string text)
+                    { InsertInline(text); return; }
+            }
+            catch (Exception ex) { ShowError("无法粘贴：" + ex.Message); }
+        });
     }
-
     static void AcceptFiles(object sender, DragEventArgs e)
     {
         if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
@@ -216,11 +221,15 @@ public sealed class EntryEditor : AppDialog
         else actions.Children.Add(new TextBlock { Text = "Ctrl+V 粘贴图片，支持拖入附件", Foreground = Tone("MutedInk"),
             FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
 
-        composeScroll.Content = parts;
-        parts.SetBinding(MinHeightProperty, new System.Windows.Data.Binding("ViewportHeight") { Source = composeScroll });
-        form.Children.Add(composeScroll);
+        LabelControl(body, "话术内容");
+        body.FontSize = 14; body.Padding = new Thickness(8,6,8,6);
+        body.Background = Tone("SelectedTabPaper"); body.Foreground = Tone("WindowInk");
+        body.BorderBrush = Tone("PreviewEdge"); body.BorderThickness = new Thickness(1);
+        body.Document.PagePadding = new Thickness(0);
+        var attachments = new ScrollViewer { Content = fileRows, MaxHeight = 100, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        DockPanel.SetDock(attachments,Dock.Bottom); form.Children.Add(attachments);
+        form.Children.Add(body);
     }
-
     static void Field(Grid grid, int col, string label, UIElement control)
     {
         var stack = new StackPanel();
@@ -355,7 +364,6 @@ public sealed class EntryEditor : AppDialog
         Tool("🖼","图片",()=>AddFiles("image"));
         Choices(Tool("Ⓣ","颜文字",()=>{}),"(◕‿◕)","(＾▽＾)","( •̀ ω •́ )✧","(づ￣ ³￣)づ");
         Tool("📎","文件",()=>AddFiles("file"));
-        Tool("▤","添加分段",()=>AddBodySection().Focus());
         row.Children.Add(tools);
         return row;
     }
@@ -412,34 +420,26 @@ public sealed class EntryEditor : AppDialog
 
     string Signature() { Sync(); return System.Text.Json.JsonSerializer.Serialize(new { draft, pendingCategories }); }
 
-    void Sync(ContentPart? insertionAnchor = null)
+    static string Fingerprint(List<ContentPart> data) => System.Text.Json.JsonSerializer.Serialize(data);
+    void Sync()
     {
         draft.Title = title.Text;
-        // Tags and favorite flags are legacy metadata, not editable controls. Preserve the clone's values.
         if (isNew) draft.CategoryId = (minor.SelectedValue is string sub && sub.Length > 0 ? sub : major.SelectedValue as string) ?? draft.CategoryId;
-        foreach (var box in bodyInputs) if (box.Tag is ContentPart p) p.Text = box.Text;
-        draft.Parts = editorParts.Where(x => x.Hint == null || x.Part == insertionAnchor || !string.IsNullOrWhiteSpace(x.Part.Text))
-            .Select(x => x.Part).ToList();
+        var current = ReadBody();
+        if (Fingerprint(current) == renderedBody) current = originalBody.ToList();
+        var ordered = new List<ContentPart>();
+        for (int i = 0; i <= current.Count; i++)
+        {
+            ordered.AddRange(files.Where(f=>Math.Min(f.Slot,current.Count)==i).Select(f=>f.Part));
+            if (i < current.Count) ordered.Add(current[i]);
+        }
+        draft.Parts = ordered;
     }
 
-    bool PasteFromClipboard(TextBox body)
+    internal bool TryPasteAttachment(FrameworkElement target, IDataObject data)
     {
-        try
-        {
-            var data = Clipboard.GetDataObject();
-            if (data == null) return false;
-            return TryPasteAttachment(body, data);
-        }
-        catch (Exception ex) { ShowError("无法读取剪贴板：" + ex.Message); return true; }
-    }
-
-    internal bool TryPasteAttachment(TextBox body, IDataObject data)
-    {
-        if (!bodyInputs.Contains(body)) return false;
-        if (data.GetDataPresent(DataFormats.FileDrop))
-        {
-            lastBody = body; DropAttachments(data); return true;
-        }
+        if (target != body) return false;
+        if (data.GetDataPresent(DataFormats.FileDrop)) { DropAttachments(data); return true; }
         System.Windows.Media.Imaging.BitmapSource? bitmap = null;
         if (data.GetDataPresent("PNG") && data.GetData("PNG") is Stream stream)
         {
@@ -449,171 +449,126 @@ public sealed class EntryEditor : AppDialog
         }
         else if (data.GetDataPresent(DataFormats.Bitmap)) bitmap = data.GetData(DataFormats.Bitmap) as System.Windows.Media.Imaging.BitmapSource;
         if (bitmap == null) return false;
-        lastBody = body; ShowError("");
+        ShowError("");
         InsertAttachments(new[] { editorAssets.AddImage(bitmap) });
         return true;
     }
 
     internal void DropAttachments(IDataObject data)
     {
-        try
-        {
-            if (data.GetData(DataFormats.FileDrop) is string[] paths) ImportFiles(paths);
-        }
+        try { if (data.GetData(DataFormats.FileDrop) is string[] paths) ImportFiles(paths); }
         catch (Exception ex) { ShowError("无法添加附件：" + ex.Message); }
-    }
-
-    void ReplaceAsset(ContentPart part)
-    {
-        var dialog = new OpenFileDialog { Filter = FileFilter(part.Kind) };
-        if (dialog.ShowDialog(this) != true) return;
-        try { Sync(); editorAssets.Replace(draft,part,dialog.FileName); RenderParts(); ShowError(""); }
-        catch (Exception ex) { ShowError(ex.Message); }
-    }
-
-    TextBox AddBodySection()
-    {
-        if (editorParts.LastOrDefault() is { Hint: not null, Part: var tail } &&
-            bodyInputs.LastOrDefault() is TextBox trailing && trailing.Tag == tail && trailing.Text.Length == 0)
-        {
-            trailing.BringIntoView();
-            return lastBody = trailing;
-        }
-        Sync(); draft.Parts.Add(new ContentPart()); RenderParts();
-        composeScroll.ScrollToBottom();
-        return lastBody = bodyInputs[^1];
     }
 
     internal void InsertInline(string value)
     {
-        var firstText = editorParts.FirstOrDefault(x => x.Hint == null && x.Part.Kind == "text").Part;
-        var box = lastBody ?? bodyInputs.FirstOrDefault(b => b.Tag == firstText) ?? bodyInputs.LastOrDefault() ?? AddBodySection();
-        var start = box.SelectionStart;
-        box.SelectedText = value;
-        box.Select(start + value.Length,0);
-        box.Focus();
+        body.Selection.Text = value;
+        var end = body.Selection.End;
+        body.Selection.Select(end,end);
+        body.Focus();
+    }
+
+    static Paragraph BodyParagraph() => new() { Margin = new Thickness(0) };
+
+    FrameworkElement ImageElement(ContentPart part)
+    {
+        FrameworkElement element;
+        try
+        {
+            element = new Image { Source = MainWindow.LoadBitmap(store.AssetPath(part),360), MaxWidth = 180, MaxHeight = 112,
+                Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left, ToolTip = part.Name };
+        }
+        catch { element = new TextBlock { Text = "图片缺失：" + part.Name }; }
+        element.Tag = part;
+        LabelControl(element,part.Name);
+        var menu = EditorMenu();
+        var remove = new MenuItem { Header = "移除图片" };
+        remove.Click += (_,_) =>
+        {
+            if (element.Parent is InlineUIContainer inline && inline.Parent is Paragraph parent)
+                parent.Inlines.Remove(inline);
+        };
+        menu.Items.Add(remove);
+        element.ContextMenu = menu;
+        return element;
     }
 
     void RenderParts()
     {
-        parts.Children.Clear(); bodyInputs.Clear(); lastBody = null;
-        editorParts.Clear();
-        // Restore the same editable gaps a freshly pasted image has, including before
-        // the first picture and between consecutive pictures. Existing text wins.
-        static string? ImageHint(bool before, bool after) => (before, after) switch {
-            (true, true) => "在两张图片之间输入文字（选填）",
-            (true, false) => "在图片后输入文字（选填）",
-            (false, true) => "在图片前输入文字（选填）",
-            _ => null
-        };
-        for (int i = 0; i < draft.Parts.Count; i++)
+        body.Document.Blocks.Clear(); files.Clear();
+        var count = 0;
+        originalBody = draft.Parts.Where(p=>p.Kind!="file").ToList();
+        foreach (var p in draft.Parts)
         {
-            var part = draft.Parts[i];
-            bool previousImage = i > 0 && draft.Parts[i-1].Kind == "image";
-            if (part.Kind == "image" && (i == 0 || previousImage))
-                editorParts.Add((new ContentPart(), ImageHint(previousImage,true)));
-            bool nextImage = i+1 < draft.Parts.Count && draft.Parts[i+1].Kind == "image";
-            editorParts.Add((part, part is { Kind:"text", Text.Length:0 } ? ImageHint(previousImage,nextImage) : null));
+            if (p.Kind == "file") { files.Add((p,count)); continue; }
+            var paragraph = BodyParagraph(); body.Document.Blocks.Add(paragraph);
+            if (p.Kind == "image") paragraph.Inlines.Add(new InlineUIContainer(ImageElement(p)));
+            else paragraph.Inlines.Add(new Run(p.Text));
+            count++;
         }
-        if (draft.Parts.LastOrDefault()?.Kind == "image")
-            editorParts.Add((new ContentPart(), ImageHint(true,false)));
-        foreach (var (p, imageHint) in editorParts)
-        {
-            var border = new Border
-            {
-                Background = Tone("SelectedTabPaper"), BorderBrush = Tone("PreviewEdge"), BorderThickness = new Thickness(1),
-                CornerRadius = (CornerRadius)FindResource("ClayRadius"), Margin = new Thickness(0,parts.Children.Count == 0 ? 0 : 8,0,0),
-                Padding = new Thickness(7,8,7,8), MinHeight = imageHint == null ? 58 : 46, Tag = p.Kind
-            };
-            var row = new DockPanel(); border.Child = row; parts.Children.Add(border);
-            FrameworkElement hint = p.Kind == "text"
-                ? new System.Windows.Shapes.Path { Data=(Geometry)FindResource("ReplyPageIcon"), Stroke=Tone("MutedInk"), StrokeLineJoin=PenLineJoin.Round,
-                    Width=21, Height=15, VerticalAlignment=VerticalAlignment.Top, Margin=new Thickness(0,4,0,0) }
-                : new TextBlock { Text=p.Kind=="image" ? "\uEB9F" : "\uE723", FontFamily=new FontFamily("Segoe MDL2 Assets"),
-                    Width=21, Foreground=Tone("MutedInk"), FontSize=13, Margin=new Thickness(0,5,0,0) };
-            DockPanel.SetDock(hint,Dock.Left); row.Children.Add(hint);
-            void Remove()
-            {
-                Sync(); editorAssets.Remove(draft,p);
-                if (draft.Parts.Count == 0) draft.Parts.Add(new ContentPart());
-                RenderParts();
-            }
-            var remove = EditorButton("", Remove, flat:true);
-            remove.Margin = new Thickness(4,0,0,0); remove.Padding = new Thickness(2); remove.VerticalAlignment = VerticalAlignment.Center;
-            remove.Content = new Border { Background = Tone("MutedInk"), CornerRadius = new CornerRadius(9), Width = 17, Height = 17,
-                Opacity = .66, Child = new TextBlock { Text = "×", HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center, Foreground = Brushes.White, FontSize = 13 } };
-            remove.ToolTip = "移除这一段"; LabelControl(remove, "移除这一段");
-            DockPanel.SetDock(remove,Dock.Right); row.Children.Add(remove);
-
-            var menu = EditorMenu();
-            MenuItem Item(string name, Action action)
-            {
-                var item = new MenuItem { Header = name };
-                item.Click += (_,_) => action();
-                menu.Items.Add(item);
-                return item;
-            }
-            if (p.Kind == "text")
-            {
-                var box = new TextBox { Text = p.Text, Tag = p, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
-                    Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(0,1,0,2),
-                    Margin = new Thickness(0), FontSize = 14, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
-                LabelControl(box, imageHint ?? "话术内容"); bodyInputs.Add(box);
-                box.GotKeyboardFocus += (_,_) => lastBody = box;
-                box.IsKeyboardFocusWithinChanged += (_,_) =>
-                    border.BorderBrush = Tone(box.IsKeyboardFocusWithin ? "SelectedTabInk" : "PreviewEdge");
-                border.MouseLeftButtonDown += (_,e) =>
-                {
-                    if (box.IsMouseOver || remove.IsMouseOver || !box.Focus()) return;
-                    e.Handled = true;
-                };
-                var field = new Grid(); field.Children.Add(box);
-                var prompt = new TextBlock { Text = imageHint ?? "请输入话术", Foreground = Tone("MutedInk"),
-                    Margin = new Thickness(0,2,0,0), IsHitTestVisible = false };
-                void UpdatePrompt()
-                {
-                    prompt.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-                    if (imageHint != null) remove.Visibility = box.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-                }
-                box.TextChanged += (_,_) => UpdatePrompt(); UpdatePrompt(); field.Children.Add(prompt);
-                menu.Items.Add(new MenuItem { Header = "剪切", Command = ApplicationCommands.Cut, CommandTarget = box });
-                menu.Items.Add(new MenuItem { Header = "复制", Command = ApplicationCommands.Copy, CommandTarget = box });
-                Item("粘贴", () => { if (!PasteFromClipboard(box)) box.Paste(); });
-                menu.Items.Add(new Separator()); box.ContextMenu = menu; row.Children.Add(field);
-            }
-            else if (p.Kind == "image")
-            {
-                try
-                {
-                    var image = new Image { Source = MainWindow.LoadBitmap(store.AssetPath(p),360), MaxWidth = 180, MaxHeight = 112,
-                        Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left, ToolTip = p.Name };
-                    LabelControl(image,p.Name); row.Children.Add(image);
-                }
-                catch { row.Children.Add(new TextBlock { Text = "图片缺失：" + p.Name, TextWrapping = TextWrapping.Wrap }); }
-                Item("替换图片", () => ReplaceAsset(p));
-            }
-            else
-            {
-                row.Children.Add(new TextBlock { Text = p.Name, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center });
-                Item("替换文件", () => ReplaceAsset(p));
-            }
-            var up = Item("上移", () => Move(p,-1));
-            var down = Item("下移", () => Move(p,1));
-            var delete = Item("移除这一段", Remove);
-            if (imageHint != null)
-                foreach (var item in new[] { up, down, delete })
-                    item.SetBinding(VisibilityProperty, new System.Windows.Data.Binding(nameof(Visibility)) { Source=remove });
-            border.ContextMenu = menu;
-        }
+        if (body.Document.Blocks.Count==0) body.Document.Blocks.Add(BodyParagraph());
+        renderedBody = Fingerprint(ReadBody());
+        body.CaretPosition = body.Document.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
+        RenderFiles();
     }
 
-    void Move(ContentPart p, int delta)
+    List<ContentPart> ReadBody()
     {
-        Sync(); var i = draft.Parts.IndexOf(p); var next = i + delta;
-        if (i >= 0 && next >= 0 && next < draft.Parts.Count) { draft.Parts.RemoveAt(i); draft.Parts.Insert(next,p); RenderParts(); }
+        var result = new List<ContentPart>();
+        var text = new StringBuilder();
+        void Flush()
+        {
+            if (text.Length != 0) result.Add(new ContentPart { Text = text.ToString() });
+            text.Clear();
+        }
+        void ReadInlines(InlineCollection children)
+        {
+            foreach (var item in children)
+                switch (item)
+                {
+                    case Run r: text.Append(r.Text); break;
+                    case LineBreak: text.Append('\n'); break;
+                    case Span span: ReadInlines(span.Inlines); break;
+                    case InlineUIContainer { Child: FrameworkElement { Tag: ContentPart p } }:
+                        Flush(); result.Add(p); break;
+                }
+        }
+        bool previousTextBlock = false;
+        foreach (var block in body.Document.Blocks.OfType<Paragraph>())
+        {
+            bool imageOnly = block.Inlines.Count == 1 && block.Inlines.FirstInline is InlineUIContainer;
+            if (previousTextBlock && !imageOnly) text.Append('\n');
+            ReadInlines(block.Inlines);
+            previousTextBlock = !imageOnly && block.Inlines.LastInline is not InlineUIContainer;
+        }
+        Flush();
+        return result;
     }
 
+    void RenderFiles()
+    {
+        fileRows.Children.Clear();
+        foreach (var pair in files)
+        {
+            var part = pair.Part;
+            var panel = new DockPanel { Margin = new Thickness(0,4,0,0) };
+            var row = new Border { Child = panel, Background = Tone("SelectedTabPaper"), BorderBrush = Tone("PreviewEdge"),
+                BorderThickness = new Thickness(1), Padding = new Thickness(5,2,5,2), Tag = "file" };
+            fileRows.Children.Add(row);
+            var remove = EditorButton("×", () =>
+            {
+                Sync();
+                editorAssets.Remove(draft,part);
+                files.Remove(pair);
+                RenderFiles();
+            },flat:true);
+            LabelControl(remove,"移除附件"); remove.ToolTip="移除附件";
+            DockPanel.SetDock(remove,Dock.Right); panel.Children.Add(remove);
+            var text = new TextBlock { Text = "📎  本地文件   " + part.Name, TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center, ToolTip = part.Name };
+            panel.Children.Add(text);
+        }
+    }
     static string FileFilter(string kind) => kind == "image" ? "图片|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff" : "所有文件|*.*";
     void AddFiles(string kind)
     {
@@ -624,31 +579,21 @@ public sealed class EntryEditor : AppDialog
     void InsertAttachments(IReadOnlyList<ContentPart> attachments)
     {
         if (attachments.Count == 0) return;
-        // Retain an empty slot for this insertion only so pasting before the first
-        // image doesn't silently append at the end.
-        Sync(lastBody?.Tag as ContentPart);
-        int index = draft.Parts.Count;
-        if (lastBody?.Tag is ContentPart active && draft.Parts.Contains(active))
+        body.BeginChange();
+        try
         {
-            index = draft.Parts.IndexOf(active);
-            int caret = Math.Clamp(lastBody.CaretIndex, 0, active.Text.Length);
-            if (caret > 0)
+            foreach (var part in attachments)
             {
-                var tail = active.Text[caret..];
-                active.Text = active.Text[..caret];
-                index++;
-                if (tail.Length > 0) draft.Parts.Insert(index, new ContentPart { Text = tail });
+                if (part.Kind == "file") { files.Add((part,int.MaxValue)); continue; }
+                var image = new InlineUIContainer(ImageElement(part), body.CaretPosition);
+                var after = image.ElementEnd.GetInsertionPosition(LogicalDirection.Forward);
+                body.Selection.Select(after,after);
             }
         }
-        else if (draft.Parts.LastOrDefault() is { Kind: "text", Text.Length: 0 }) index--;
-        if (index >= draft.Parts.Count || draft.Parts[index].Kind != "text") draft.Parts.Insert(index,new ContentPart());
-        var continuation = draft.Parts[index];
-        draft.Parts.InsertRange(index,attachments);
-        RenderParts();
-        lastBody = bodyInputs.Single(box => box.Tag == continuation);
-        lastBody.Select(0,0); lastBody.Focus(); lastBody.BringIntoView();
+        finally { body.EndChange(); }
+        RenderFiles();
+        body.Focus();
     }
-
     void ImportFiles(IEnumerable<string> paths, string? forcedKind = null)
     {
         ShowError("");
@@ -698,35 +643,6 @@ public sealed class EntryEditor : AppDialog
     }
 }
 
-// Each segment grows to fit its text or attachment. Only the final text field occupies spare
-// height. The outer ScrollViewer, not the individual text controls, handles overflow.
-internal sealed class EditorSections : Panel
-{
-    protected override Size MeasureOverride(Size available)
-    {
-        double width = 0, height = 0;
-        foreach (UIElement child in InternalChildren)
-        {
-            child.Measure(new Size(available.Width,double.PositiveInfinity));
-            width = Math.Max(width,child.DesiredSize.Width);
-            height += child.DesiredSize.Height;
-        }
-        return new Size(width,height);
-    }
-    protected override Size ArrangeOverride(Size size)
-    {
-        double y = 0;
-        for (int i = 0; i < InternalChildren.Count; i++)
-        {
-            var child = InternalChildren[i];
-            var height = child.DesiredSize.Height;
-            if (i == InternalChildren.Count - 1 && child is Border { Tag: "text" }) height = Math.Max(height,size.Height-y);
-            child.Arrange(new Rect(0,y,size.Width,height));
-            y += height;
-        }
-        return size;
-    }
-}
 public sealed class CategoryDialog : AppDialog
 {
     readonly LibraryStore store;
