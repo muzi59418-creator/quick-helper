@@ -76,6 +76,7 @@ internal static class ThemeChecks
                 ("CategorySelectedInk","CategorySelected"), ("SelectedTabInk","SelectedTabPaper"),
                 ("TitleInk","ListPaper"), ("TitleInk","RowHover"), ("TitleInk","RowSelected"),
                 ("RowInk","ListPaper"), ("RowInk","RowSelected"), ("RowInk","RowHover"),
+                ("SpeechSummaryInk","ListPaper"), ("SpeechSummaryInk","RowSelected"), ("SpeechSummaryInk","RowHover"),
                 ("MenuAccent","MenuHover"), ("WindowInk","MenuPaper"), ("MutedInk","RootPaper"),
                 ("SearchHint","SearchPaper"), ("PrimaryInk","PrimaryFill") })
             {

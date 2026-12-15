@@ -154,7 +154,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         }
         else
         {
-            var matchedOffset = PersonalComposerOffset(rect.Width,rect.Height,previewTextOnly);
+            var matchedOffset = ResolvePersonalComposerOffset(supplied.Handle,rect,previewTextOnly);
             if (matchedOffset == null) return FailConfirmation($"当前微信窗口布局尚未验收（{rect.Width}×{rect.Height}）");
             composerOffset = matchedOffset.Value;
             origin = new Point { X = rect.Left, Y = rect.Top };
@@ -330,7 +330,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             var hadEditor=allowed;
             Disarm();
             if (DesktopLink.GetWindowRect(candidate.Handle,out var box)
-                && PersonalComposerOffset(box.Width,box.Height,true) is int offset
+                && ResolvePersonalComposerOffset(candidate.Handle,box,true) is int offset
                 && PointerInPersonalComposer(p.X-box.Left,p.Y-box.Top,box.Width,box.Height,offset)
                 && Supported(candidate) && DesktopLink.Alive(candidate)
                 && DesktopLink.GetDpiForWindow(candidate.Handle)==96 && DesktopLink.GetForegroundWindow()==foreground)
@@ -551,8 +551,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             awaitingCaret!=null || returnGap.Active || now-lastForegroundCaretProbe<90 ||
             boundCandidate?.Invoke(foreground,false) is not { } candidate ||
             candidate.AppName!="微信" || candidate.Handle!=foreground ||
-            !DesktopLink.GetWindowRect(foreground,out var bounds) ||
-            PersonalComposerOffset(bounds.Width,bounds.Height,true) is not int offset)
+            !DesktopLink.GetWindowRect(foreground,out _))
             return;
         lastForegroundCaretProbe=now;
         if (!Arm(candidate,true))

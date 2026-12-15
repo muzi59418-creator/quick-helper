@@ -1164,6 +1164,10 @@ public static class SelfTests
             Assert(WeChatDraftQa.PersonalComposerOffset(778,912,true) == 84);
             Assert(WeChatDraftQa.PersonalComposerOffset(778,912,false) == null);
             Assert(WeChatDraftQa.PersonalComposerOffset(792,944,true) == 109);
+            int gray(int v)=>v<<16|v<<8|v;
+            Assert(WeChatComposerLayout.UniqueEditorBorder(92,205,(_,y)=>gray(y==67 ? 220 : 246))==67);
+            Assert(WeChatComposerLayout.UniqueEditorBorder(92,205,(_,y)=>gray(y is 67 or 89 ? 220 : 246))==null);
+            Assert(WeChatComposerLayout.UniqueEditorBorder(92,205,(x,y)=>gray(y==67 && x<22 ? 220 : 246))==null);
             Assert(WeChatDraftQa.PersonalComposerOffset(792,944,false) == null);
             Assert(WeChatDraftQa.PersonalComposerOffset(792,946,true) == null);
             Assert(WeChatDraftQa.PointerInPersonalComposer(340,710,792,944,109));
