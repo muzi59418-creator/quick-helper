@@ -94,7 +94,23 @@ public sealed class Entry
     [JsonIgnore] public string CategoryDisplay { get; set; } = "";
     [JsonIgnore] public string Summary => string.Join(" · ", Parts.Select(p => p.Summary)).Replace("\r", " ").Replace("\n", " ");
     [JsonIgnore] public string ListSummary => RowSummary(false);
-    [JsonIgnore] public string SearchSummary => RowSummary(true);
+    [JsonIgnore] public string SearchSummary
+    {
+        get
+        {
+            var tokens = new List<string>();
+            if (Parts.Any(p => p.Kind == "image")) tokens.Add("【图】");
+            if (Parts.Any(p => p.Kind == "file")) tokens.Add("【本地文件】");
+            tokens.AddRange(Parts.Where(p => p.Kind == "text" && !string.IsNullOrWhiteSpace(p.Text)).Select(p => p.Text.Trim()));
+            var preview = new StringBuilder(ListSummaryLimit + 1);
+            foreach (var token in tokens)
+            {
+                if (preview.Length > 0 && !AppendListSummary(preview, " ")) break;
+                if (!AppendListSummary(preview, token)) break;
+            }
+            return preview.ToString();
+        }
+    }
     [JsonIgnore] public string SearchGlyph => Parts.Any(p => p.Kind == "file") ? "\uE723"
         : Parts.Any(p => p.Kind == "image") ? "\uEB9F" : "\uE8A5";
     string RowSummary(bool inlineMarkers)

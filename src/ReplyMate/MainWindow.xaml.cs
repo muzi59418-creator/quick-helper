@@ -59,7 +59,7 @@ public partial class MainWindow : Window
         // Handle the send affordance before row selection, dragging or the portable draft gesture.
         EntryList.PreviewMouseLeftButtonDown += QuickSendArrow_Down;
         EntryList.PreviewMouseLeftButtonUp += QuickSendArrow_Up;
-        RefreshCategories(); ready = true; SetupOptimizationInteractions();
+        RefreshCategories(FirstRootCategoryId()); ready = true; SetupOptimizationInteractions();
         SetupSearchResults(enableWeChatQa || visibleDraftTrial || portableWechatText); Refresh();
         RootLayout.SizeChanged += (_, _) => UpdateDensity();
         SourceInitialized += (_, _) => { handle = new WindowInteropHelper(this).Handle; HwndSource.FromHwnd(handle)?.AddHook(WndProc); RegisterKeys(); if (enableWeChatQa || visibleDraftTrial || portableWechatText) { weChatQa = new WeChatDraftQa(handle, enableWeChatQa, portableWechatText, ObserveDockCandidate); weChatQa.FreshComposer+=FreshComposerObserved; listDraft=weChatQa; QaTextButton.Visibility = enableWeChatQa ? Visibility.Visible : Visibility.Collapsed; ConfirmTrialChat.Visibility = (visibleDraftTrial && !portableWechatText) ? Visibility.Visible : Visibility.Collapsed; } };
@@ -184,14 +184,13 @@ public partial class MainWindow : Window
         var list = new List<Category> { new() { Id = "all", Name = "全部资料" }, new() { Id = "trash", Name = "回收站" } };
         var paths = store.CategoryPaths();
         list.AddRange(CurrentScopeCategories().Select(c => new Category { Id = c.Id, Name = paths[c.Id] }));
-        CategoryFilter.ItemsSource = list; CategoryFilter.SelectedValue = list.Any(x => x.Id == id) ? id : "all";
+        CategoryFilter.ItemsSource = list; CategoryFilter.SelectedValue = list.Any(x => x.Id == id) ? id : FirstRootCategoryId();
         PopulateCategoryRail();
     }
     void PopulateCategoryRail()
     {
         CategoryRail.Children.Clear();
-        var tabs = new[] { (Id: "all", Name: "全部") }.Concat(
-            CurrentScopeCategories().Where(c => c.ParentId == null).Select(c => (c.Id, c.Name)));
+        var tabs = CurrentScopeCategories().Where(c => c.ParentId == null).Select(c => (c.Id, c.Name));
         foreach (var (id, name) in tabs)
         {
             var tab = new ToggleButton
@@ -248,7 +247,7 @@ public partial class MainWindow : Window
         }
         finally { restoringEntrySelection = false; }
         if (EntryList.SelectedItem != null) EntryList.ScrollIntoView(EntryList.SelectedItem);
-        EmptyState.Text = groupScope != null && CurrentCategory == "all" && !CurrentScopeCategories().Any()
+        EmptyState.Text = CurrentCategory == "all" && !CurrentScopeCategories().Any()
             ? "点「＋分类」添加第一个分类" : "没有找到内容";
         EmptyState.Visibility = EntryList.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (ShowingResults) RefreshSearchResults(changed: false);
@@ -693,7 +692,7 @@ public partial class MainWindow : Window
     async void QaEntryPreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
         var container=RoutedRow(sender as ListBox ?? ActiveEntryList,e.OriginalSource as DependencyObject);
-        if (listDraft == null || !WeChatDraftQa.Supported(target) || container?.Content is not Entry row)
+        if (listDraft == null || !WeChatDraftQa.Supported(target) || container?.Content is not Entry row || !IsEntryFillZone(e.OriginalSource as DependencyObject))
         {
             qaGesture.Reset();
             // The drag handler has already remembered this header; mouse-up still
@@ -750,6 +749,7 @@ public partial class MainWindow : Window
         if (IsQuickSendArrow(e.OriginalSource)) { e.Handled = true; return; }
         // Double-clicking the scrollbar or empty list space must not use the old selection.
         if (!ReferenceEquals(sender,ActiveEntryList) || dragInProgress ||
+            !IsEntryFillZone(e.OriginalSource as DependencyObject) ||
             ItemAt(e.OriginalSource as DependencyObject) is not Entry entry || entry.Id != Selected?.Id) return;
         RememberCurrentSearch();
         if (listDraft != null && WeChatDraftQa.Supported(target) &&

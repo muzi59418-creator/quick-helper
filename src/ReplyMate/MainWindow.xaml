@@ -233,8 +233,8 @@
                 StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="16" Height="14"
                 HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Hidden" IsHitTestVisible="False"/>
          </Border>
-         <Path Data="{StaticResource ReplyPageIcon}" Stroke="{DynamicResource RowIcon}" StrokeLineJoin="Round" Width="15" Height="15" Margin="4,0,7,0" VerticalAlignment="Center"/>
-         <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"><Run Text="{Binding Title, Mode=OneWay}" Background="{Binding TitleColor, Converter={StaticResource SpeechTitleBrush}}" Style="{StaticResource SpeechTitle}"/><Run Text="  "/><Run Text="{Binding ListSummary, Mode=OneWay}" Foreground="{DynamicResource RowInk}"/></TextBlock>
+         <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding SearchGlyph}" FontSize="14" Width="15" Margin="4,0,7,0" Foreground="{DynamicResource RowIcon}" VerticalAlignment="Center"/>
+         <Border x:Name="EntryFillZone" Background="Transparent"><TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"><Run Text="{Binding Title, Mode=OneWay}" Background="{Binding TitleColor, Converter={StaticResource SpeechTitleBrush}}" Style="{StaticResource SpeechTitle}"/><Run Text="  "/><Run Text="{Binding SearchSummary, Mode=OneWay}" Foreground="{DynamicResource RowInk}"/></TextBlock></Border>
         </DockPanel>
         </Grid>
         <DataTemplate.Triggers>
@@ -311,7 +311,7 @@
                        Foreground="{DynamicResource RowIcon}" VerticalAlignment="Center"/>
             <TextBlock x:Name="ResultNumber" Margin="0,0,5,0" Foreground="{DynamicResource RowInk}" VerticalAlignment="Center"
                        Text="{Binding Path=(ItemsControl.AlternationIndex), RelativeSource={RelativeSource AncestorType=ListBoxItem}, Converter={StaticResource SearchRowNumber}}"/>
-            <TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"><Run Text="{Binding Title, Mode=OneWay}" Background="{Binding TitleColor, Converter={StaticResource SpeechTitleBrush}}" Style="{StaticResource SpeechTitle}"/><Run Text="  "/><Run Text="{Binding SearchSummary, Mode=OneWay}" Foreground="{DynamicResource RowInk}"/></TextBlock>
+            <Border x:Name="EntryFillZone" Background="Transparent"><TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"><Run Text="{Binding Title, Mode=OneWay}" Background="{Binding TitleColor, Converter={StaticResource SpeechTitleBrush}}" Style="{StaticResource SpeechTitle}"/><Run Text="  "/><Run Text="{Binding SearchSummary, Mode=OneWay}" Foreground="{DynamicResource RowInk}"/></TextBlock></Border>
            </DockPanel>
            <DataTemplate.Triggers>
             <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">

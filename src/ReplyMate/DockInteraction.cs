@@ -122,6 +122,15 @@ public partial class MainWindow
         return source == null ? null : ItemsControl.ContainerFromElement(list,source) as ListBoxItem;
     }
 
+    internal static bool IsEntryFillZone(DependencyObject? source)
+    {
+        while (source is ContentElement element)
+            source = ContentOperations.GetParent(element) ?? (element as FrameworkContentElement)?.Parent;
+        for (; source is System.Windows.Media.Visual; source = VisualTreeHelper.GetParent(source))
+            if (source is Border { Name: "EntryFillZone" }) return true;
+        return false;
+    }
+
     bool ProtectCategoryHit(System.Windows.Point screen)
     {
         if (!CategoryRail.IsVisible) return false;

@@ -81,12 +81,14 @@ public partial class MainWindow
         }
     }
 
+    string FirstRootCategoryId() => CurrentScopeCategories().FirstOrDefault(c => c.ParentId == null)?.Id ?? "all";
+
     void SwitchSpeechGroup(string? id)
     {
         if (id != null && !store.Data.Groups.Any(g => g.Id == id)) return;
         groupScope = id;
         SearchBox.Clear();
-        RefreshCategories("all");
+        RefreshCategories(FirstRootCategoryId());
         Refresh();
     }
 

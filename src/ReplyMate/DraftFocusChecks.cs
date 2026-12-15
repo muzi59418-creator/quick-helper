@@ -39,13 +39,25 @@ internal static class DraftFocusChecks
             return Finish.Task;
         }
     }
+    static Border FindZone(ListBoxItem row)
+    {
+        static Border? Walk(DependencyObject current)
+        {
+            if (current is Border { Name: "EntryFillZone" } zone) return zone;
+            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(current); i++)
+                if (Walk(System.Windows.Media.VisualTreeHelper.GetChild(current,i)) is { } found) return found;
+            return null;
+        }
+        return Walk(row) ?? throw new InvalidOperationException("Missing entry fill zone");
+    }
+
     internal static void Down(ListBoxItem row,int count)
     {
         var e=new MouseButtonEventArgs(Mouse.PrimaryDevice,100,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseDownEvent};
         typeof(MouseButtonEventArgs).GetProperty("ClickCount")!.SetValue(e,count);
-        row.RaiseEvent(e);
+        FindZone(row).RaiseEvent(e);
         Check(e.Handled,"双击不应将焦点转给列表。");
-        row.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,101,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseUpEvent});
+        FindZone(row).RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,101,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseUpEvent});
     }
 
     internal static void Activation(bool positive)
