@@ -246,21 +246,24 @@ internal sealed class PreviewClipboard : IDisposable
         try
         {
             long start = clock();
-            bool Current() => !interrupted() && safe() && !interrupted() && clock()-start is >= 0 and <= 850;
+            long budget=recheckBlinkWhileStaged ? 1600 : 850;
+            bool Current() => !interrupted() && safe() && !interrupted() && clock()-start>=0 && clock()-start<=budget;
             bool Ready() => Current() && caret() && Current();
-            if (!Current()) return Cancel;
+            if (!Current()) { DraftTrace.Mark(DraftEvent.ClipboardPreflightLost); return Cancel; }
             if (!prepare(lease)) return "无法安全准备这段文字，已保留剪贴板";
             uint before = bus.Sequence;
             nint owner = bus.Owner;
             if (before == 0) return Busy;
             for (int i = 0; i < 14; ++i)
             {
-                if (!Current() || bus.Sequence != before || bus.Owner != owner) return Cancel;
+                if (!Current()) { DraftTrace.Mark(DraftEvent.ClipboardPreflightLost); return Cancel; }
+                if (bus.Sequence != before || bus.Owner != owner) { DraftTrace.Mark(DraftEvent.ClipboardOwnerChanged); return Cancel; }
                 if (caret()) break;
                 if (i == 13) return "未看到微信消息输入框光标";
                 await delay(45);
             }
             issue = lease.Stage(before, owner, recheckBlinkWhileStaged ? Current : Ready);
+            DraftTrace.Mark(issue==null ? DraftEvent.ClipboardStaged : issue==Unsupported ? DraftEvent.ClipboardUnsupported : DraftEvent.ClipboardStageDenied);
             if (issue == null)
             {
                 bool visible=false;
@@ -276,9 +279,11 @@ internal sealed class PreviewClipboard : IDisposable
                         await delay(45);
                     }
                 }
-                if (!(recheckBlinkWhileStaged ? visible && Current() : Ready()) || !lease.StillOurs) issue = Cancel;
+                if (!(recheckBlinkWhileStaged ? visible && Current() : Ready()) || !lease.StillOurs)
+                { DraftTrace.Mark(DraftEvent.ClipboardDispatchDenied); issue = Cancel; }
                 else
                 {
+                    DraftTrace.Mark(DraftEvent.ClipboardDispatch);
                     dispatched = true;
                     try { paste(); }
                     finally { await delay(450); } // also allow a partial OS batch to settle

@@ -23,7 +23,8 @@ internal enum DraftEvent
     AppendSeed, AppendInk, AppendClaim, AppendRejected, AppendCancelled, AppendNoSeed,
     AppendOwner, AppendAnchor, AppendNotEmpty, AppendAmbiguous, AppendInput, AppendMismatch,
     AppendLost, AppendExpired, AppendConfirmed,
-    FillCaretTimeout, FillPreflightOk, RecheckBinding, RecheckForeground, RecheckSearch, RecheckTitle, ForegroundCaretReady, ForegroundCaretNotArmed, ForegroundCaretPaneDenied
+    FillCaretTimeout, FillPreflightOk, RecheckBinding, RecheckForeground, RecheckSearch, RecheckTitle, ForegroundCaretReady, ForegroundCaretNotArmed, ForegroundCaretPaneDenied, ClipboardPreflightLost, ClipboardOwnerChanged,
+    ClipboardStaged, ClipboardUnsupported, ClipboardStageDenied, ClipboardDispatchDenied, ClipboardDispatch
 }
 
 internal static class DraftTrace
