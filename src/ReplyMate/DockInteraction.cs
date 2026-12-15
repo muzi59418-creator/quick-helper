@@ -100,6 +100,15 @@ public partial class MainWindow
             !DockOptions.ShouldFollow(IsVisible,hiddenByTarget,WindowState==WindowState.Minimized,
                 busy || modal || dockWidth.IsUserMovingOrSizing,prefs)) return;
         if (foreground == target?.Handle && DesktopLink.Alive(target) && DockOptions.Enabled(prefs,target)) return;
+        if (DesktopLink.OtherWeChatWindow(target,foreground))
+        {
+            // Preserve the original main-window binding, never the input proof.
+            // Closing the preview lets the next tick lift the panel at the main
+            // window again; a fresh click in its composer is still required.
+            weChatQa?.Disarm(); qaGesture.Reset(); quickSend.Cancel();
+            SetComposer(null);
+            return;
+        }
         var current=DesktopLink.ForegroundChat(foreground);
         if (current == null) return;
         if (DockOptions.Enabled(prefs,current)) Bind(current);

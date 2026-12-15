@@ -63,6 +63,38 @@ internal static class DockInteractionChecks
         if (text!=null) text.RaiseEvent(args); else surface.RaiseEvent(args);
         return args.Handled;
     }
+    internal static void WeChatFrames()
+    {
+        // Profile measured on a 4.x main frame. No contact titles, chat text,
+        // live HWNDs or targets are needed for these tests.
+        const string qt="Qt51514QWindowIcon";
+        const uint frame=0x96C70000, ex=0x00000100;
+        static bool Main(string title,string cls=qt,uint style=frame,uint extended=ex,bool owned=false) =>
+            DesktopLink.WeChatMainFrame(cls,title,style,extended,owned);
+        Check(Main("微信") && Main("Weixin") && Main("WeChat (99+)","Qt670QWindowIcon") &&
+            Main("微信（2）",style:frame|0x20000000) && Main("WeChat","WeChatMainWndForPC"),
+            "支持语言、Qt 版本或最小化状态变化的主窗。");
+        foreach (string title in new[]{"","图片查看器","图片和视频","Image Viewer","微信图片预览",
+            "WeChat - Preview","微信(图片)","微信 (3).jpg","微信 (","WeChat(+)","聊天窗口"})
+            Check(!Main(title),"不能将同类名和尺寸的图片、独立会话或未知窗口当作微信主窗。");
+        Check(!Main("微信","ImagePreviewWnd") && !Main("WeChat","Qt51514QWindowToolSaveBits") &&
+            !Main("Weixin","QtPreviewQWindowIcon") && !Main("微信",style:frame&~0x40000u) &&
+            !Main("微信",extended:ex|0x80) && !Main("微信",extended:ex|0x08000000) &&
+            !Main("微信",owned:true),"仅凭应用标题不应接受看图、工具、禁用激活或附属窗口。");
+    }
+    internal static void StickyWeChatMain()
+    {
+        var viewer=Personal with { Handle=(IntPtr)99 };
+        static bool Keep(TargetWindow? bound,TargetWindow next,bool live=true) =>
+            DesktopLink.KeepWeChatMain(bound,next.Handle,(uint)next.ProcessId,live);
+        Check(Keep(Personal,viewer) && !Keep(Personal,Personal),
+            "同进程的第二扇同标题窗口不能抢占已吸附主窗，切回原主窗应恢复跟随。");
+        Check(!Keep(Personal,viewer,false) && !Keep(null,viewer) && !Keep(Personal,Enterprise)
+            && !Keep(Personal,Ding) && !Keep(Personal,viewer with { ProcessId=60 })
+            && !Keep(Enterprise,Enterprise with { Handle=(IntPtr)98 }),
+            "原主窗关闭或切到别的软件／进程时不应锁死。");
+    }
+
     internal static void Follow()
     {
         var old=JsonSerializer.Deserialize<Preferences>("{\"AutoAttach\":true,\"DirectSend\":true}")!;

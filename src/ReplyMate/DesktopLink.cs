@@ -82,6 +82,85 @@ public static class DesktopLink
     public static string Label(string name) => name.ToLowerInvariant() switch { "weixin" or "wechat" => "微信", "wxwork" => "企业微信", "dingtalk" => "钉钉", _ => "其他窗口" };
     public static bool Supported(string name) => Label(name) is "微信" or "企业微信" or "钉钉";
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd,uint command);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern int GetClassName(IntPtr hwnd,StringBuilder name,int capacity);
+
+    // A Qt image viewer can be an unowned, resizable top-level window in the same
+    // Weixin process. Positively identify the main frame, not a translated list of
+    // forbidden viewer captions. A conversation name never counts as an app name.
+    internal static bool WeChatMainFrame(string windowClass,string title,uint style,uint extended,bool owned)
+    {
+        const uint child=0x40000000, resizeAndMinMax=0x00070000, toolOrNoActivate=0x08000080;
+        if (owned || (style & (child|resizeAndMinMax))!=resizeAndMinMax ||
+            (extended & toolOrNoActivate)!=0) return false;
+        const string suffix="QWindowIcon";
+        if (windowClass!="WeChatMainWndForPC")
+        {
+            if (!windowClass.StartsWith("Qt",StringComparison.Ordinal) ||
+                !windowClass.EndsWith(suffix,StringComparison.Ordinal) ||
+                windowClass.Length<=2+suffix.Length) return false;
+            foreach (char digit in windowClass.AsSpan(2,windowClass.Length-2-suffix.Length))
+                if (!char.IsAsciiDigit(digit)) return false;
+        }
+        // Keep an optional unread counter; reject filenames, media captions and
+        // any other descriptive suffix, even if the first word is WeChat.
+        if (title.Length is 0 or >31) return false;
+        var label=title.AsSpan().Trim();
+        int start=label.IndexOfAny('(','（');
+        if (start>0)
+        {
+            if (label[^1]!=(label[start]=='('?')':'）')) return false;
+            var count=label[(start+1)..^1];
+            if (!count.IsEmpty && count[^1]=='+') count=count[..^1];
+            if (count.Length is 0 or >6) return false;
+            foreach (char digit in count) if (!char.IsAsciiDigit(digit)) return false;
+            label=label[..start].TrimEnd();
+        }
+        return label.SequenceEqual("微信") || label.Equals("WeChat",StringComparison.OrdinalIgnoreCase)
+            || label.Equals("Weixin",StringComparison.OrdinalIgnoreCase);
+    }
+
+    static string? WeChatFrameCaption(IntPtr h)
+    {
+        var cls=new StringBuilder(96);
+        if (GetClassName(h,cls,cls.Capacity)==0) return null;
+        uint style=(uint)GetDockWindowStyle(h,-16), extended=(uint)GetDockWindowStyle(h,-20);
+        if (extended==0 && Marshal.GetLastWin32Error()!=0) return null;
+        var buffer=new StringBuilder(33);
+        if (GetWindowText(h,buffer,buffer.Capacity) is 0 or >31) return null;
+        var caption=buffer.ToString();
+        return WeChatMainFrame(cls.ToString(),caption,style,extended,GetWindow(h,4)!=IntPtr.Zero) ? caption : null;
+    }
+
+    // On a new binding only, fail closed if two windows are indistinguishable.
+    // Never use z-order / MainWindowHandle as a tie-breaker. Only same-process
+    // WeChat windows are inspected. Never enumerate when revalidating an existing target.
+    static string? DockCaption(IntPtr h,uint pid,string name)
+    {
+        if (Label(name)!="微信")
+        {
+            var text=new StringBuilder(512);
+            return GetWindowText(h,text,text.Capacity)>0 ? text.ToString() : null;
+        }
+        var caption=WeChatFrameCaption(h);
+        if (caption==null) return null;
+        bool unique=EnumWindows((other,_) => {
+            if (other==h || GetWindow(other,4)!=IntPtr.Zero) return true;
+            GetWindowThreadProcessId(other,out var otherPid);
+            return otherPid!=pid || WeChatFrameCaption(other)==null;
+        },IntPtr.Zero);
+        return unique ? caption : null;
+    }
+
+    internal static bool OtherWeChatWindow(TargetWindow? bound,IntPtr foreground)
+    {
+        if (bound?.AppName!="微信" || foreground==IntPtr.Zero || foreground==bound.Handle) return false;
+        GetWindowThreadProcessId(foreground,out var pid);
+        return KeepWeChatMain(bound,foreground,pid,Alive(bound));
+    }
+    internal static bool KeepWeChatMain(TargetWindow? bound,IntPtr candidate,uint pid,bool alive) =>
+        alive && bound?.AppName=="微信" && candidate!=IntPtr.Zero && candidate!=bound.Handle && pid==bound.ProcessId;
+
     internal static TargetWindow? ForegroundChat(IntPtr hwnd)
     {
         // Inspect the foreground owner only. Never enumerate unrelated window titles on every tick.
@@ -95,9 +174,9 @@ public static class DesktopLink
             using var process=Process.GetProcessById((int)pid);
             var name=process.ProcessName;
             if (!Supported(name)) return null;
-            var text=new StringBuilder(512); GetWindowText(hwnd,text,text.Capacity);
-            if (text.Length==0 || GetForegroundWindow()!=hwnd) return null;
-            return new TargetWindow(hwnd,(int)pid,name,text.ToString(),Label(name));
+            var caption=DockCaption(hwnd,pid,name);
+            if (caption==null || GetForegroundWindow()!=hwnd) return null;
+            return new TargetWindow(hwnd,(int)pid,name,caption,Label(name));
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
         { return null; }
@@ -109,8 +188,6 @@ public static class DesktopLink
         EnumWindows((h, _) => {
             if (!IsWindowVisible(h)) return true;
             GetWindowThreadProcessId(h, out var pid);
-            var text = new StringBuilder(512); GetWindowText(h, text, text.Capacity);
-            if (text.Length == 0) return true;
             try
             {
                 using var p = Process.GetProcessById((int)pid); var name = p.ProcessName;
@@ -119,7 +196,8 @@ public static class DesktopLink
                 if (!all && !Supported(name) && !fixture) return true;
                 GetWindowRect(h, out var r);
                 if (!IsIconic(h) && (r.Width < 250 || r.Height < 180)) return true;
-                windows.Add(new TargetWindow(h, (int)pid, name, text.ToString(), fixture ? "本地测试窗口" : Label(name)));
+                var caption=DockCaption(h,pid,name);
+                if (caption!=null) windows.Add(new TargetWindow(h, (int)pid, name, caption, fixture ? "本地测试窗口" : Label(name)));
             }
             catch { }
             return true;
@@ -129,7 +207,9 @@ public static class DesktopLink
     public static bool Alive(TargetWindow t)
     {
         if (!IsWindow(t.Handle)) return false;
-        GetWindowThreadProcessId(t.Handle, out var pid); return pid == t.ProcessId;
+        GetWindowThreadProcessId(t.Handle, out var pid);
+        // A cached handle/PID alone must not qualify a new viewer for input.
+        return pid == t.ProcessId && (t.AppName!="微信" && Label(t.ProcessName)!="微信" || WeChatFrameCaption(t.Handle)!=null);
     }
     public static void FitFloatingWindow(Window panel, System.Drawing.Point? savedPosition, double desiredHeight, double minimumHeight)
     {
@@ -222,7 +302,7 @@ public static class DesktopLink
     {
         try
         {
-            if (GetForegroundWindow() != target.Handle) { LastComposerDiagnostic = "目标窗口未处于前台。"; return null; }
+            if (GetForegroundWindow() != target.Handle || !Alive(target)) { LastComposerDiagnostic = "目标窗口未处于前台。"; return null; }
             var e = AutomationElement.FocusedElement;
             if (e == null) { LastComposerDiagnostic = "系统没有报告当前键盘焦点控件。"; return null; }
             var focusedType = e.Current.ControlType;
@@ -343,11 +423,11 @@ public static class DesktopLink
             ReadDraft = () => Task.Run(() => ReadDraft(input)).WaitAsync(TimeSpan.FromSeconds(2)),
             HasPendingAttachments = () => FindLocalTestWindow(target.Handle, target.ProcessId)?.HasPendingAttachments == true,
             PasteAtEnd = () => {
-                if (GetForegroundWindow() != target.Handle) throw new InvalidOperationException("目标窗口发生变化，已停止输入。");
+                if (GetForegroundWindow() != target.Handle || !Alive(target)) throw new InvalidOperationException("目标窗口发生变化，已停止输入。");
                 // Direct-send is allowed only from an empty draft, so it needs no caret move.
                 // Fill mode still appends to the end of any existing draft.
                 if (!send) Keys(0x11,0x23);
-                if (GetForegroundWindow() != target.Handle) throw new InvalidOperationException("目标窗口发生变化，已停止输入。");
+                if (GetForegroundWindow() != target.Handle || !Alive(target)) throw new InvalidOperationException("目标窗口发生变化，已停止输入。");
                 DeliveryChecks.EnsureClipboardUnchanged(clipboardSequence, ClipboardAccess.GetClipboardSequenceNumber());
                 Keys(0x11,0x56);
             },

@@ -868,6 +868,8 @@ public static class SelfTests
         });
         Test("大字号布局不越界", () => { foreach (var size in new[] { 16d,18,20 }) { store.Change(d => d.Settings.FontSize = size); LayoutChecks.CheckMain(store,366,700,true); LayoutChecks.CheckMain(store,316,560,true); } store.Change(d => d.Settings.FontSize = 13); });
         Test("窗口跟随：三软件组合、切前台层级、主动隐藏与不抢焦点", DockInteractionChecks.Follow);
+        Test("微信窗口：多语言主窗识别、图片预览和同名工具窗拦截", DockInteractionChecks.WeChatFrames);
+        Test("微信吸附：同进程预览不夺位，关闭后回原主窗，原窗失效不锁死",DockInteractionChecks.StickyWeChatMain);
         Test("吸附总开关：图形、选择持久化、移除状态条",()=>DockInteractionChecks.Controls(root));
         Test("二级分类：真实 WPF 展开、双击标题填入合成草稿、失焦阻断",()=>DockInteractionChecks.Nested(root));
         Test("微信输入框：按下至光标恢复期间核对原窗口、位置、标题和时限",DraftFocusChecks.TimedProof);
