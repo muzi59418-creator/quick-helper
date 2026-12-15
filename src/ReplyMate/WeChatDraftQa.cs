@@ -594,7 +594,10 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         return TryFillCore(async (safe,caret)=>
         {
             var plan=await Task.Run(prepare);
-            return await WechatMixedDraft.Fill(plan,sidebar,()=>stillThisGesture() && safe(),caret);
+            var editor=EditorOwner();
+            if(editor==0) return "无法核对微信输入框，未填入";
+            return await WechatMixedDraft.Fill(plan,sidebar,()=>stillThisGesture() && safe() && EditorOwner()==editor,
+                caret,()=>MixedContinuationCaret(editor));
         },true);
     }
 

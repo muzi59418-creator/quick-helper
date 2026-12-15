@@ -52,21 +52,22 @@ internal static class WechatMixedDraft
         }
         return ordered;
     }
-    internal static Task<string?> Fill(IReadOnlyList<Part> ordered,nint sidebar,Func<bool> safe,Func<bool> caret)
+    internal static Task<string?> Fill(IReadOnlyList<Part> ordered,nint sidebar,Func<bool> safe,Func<bool> caret,Func<bool> continuationCaret)
     {
         var start=Environment.TickCount64;
-        bool Interrupted()=>DesktopLink.KeyDown(0x10) || DesktopLink.KeyDown(0x11) ||
+        bool Interrupted()=>DesktopLink.KeyDown(1) || DesktopLink.KeyDown(2) || DesktopLink.KeyDown(0x10) || DesktopLink.KeyDown(0x11) ||
             DesktopLink.KeyDown(0x12) || DesktopLink.KeyDown(0x5b) || DesktopLink.KeyDown(0x5c) ||
             DesktopLink.KeyDown(0x1b) || DesktopLink.KeyDown(0x0d);
         bool Current()=>Environment.TickCount64-start is >=0 and <=6000 && !Interrupted() && safe();
         var bus=new WinDraftClipboard(sidebar);
         var expectedClipboard=bus.Sequence;
+        int dispatchedParts=0;
         return FillOrdered(ordered,Current,async part=>
         {
             if(bus.Sequence!=expectedClipboard) return "剪贴板已变化，已停止";
             var r=await PreviewClipboard.PasteMixedPart(part.Text,part.Png,bus,
-                Current,caret,Interrupted,DesktopLink.PasteQaText,Task.Delay,()=>Environment.TickCount64);
-            if(r==null) expectedClipboard=bus.Sequence;
+                Current,dispatchedParts==0 ? caret : continuationCaret,Interrupted,DesktopLink.PasteQaText,Task.Delay,()=>Environment.TickCount64);
+            if(r==null) { expectedClipboard=bus.Sequence; dispatchedParts++; }
             return r;
         });
     }

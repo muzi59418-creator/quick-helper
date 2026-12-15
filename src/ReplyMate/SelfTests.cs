@@ -20,6 +20,11 @@ public static class SelfTests
         void Throws(Action action) { bool thrown = false; try { action(); } catch { thrown = true; } Assert(thrown,"预期拒绝操作，但操作成功了"); }
         Test("微信图文草稿按文图文顺序执行，停在失败段且不重试", () => {
             var observed=new List<string>();
+            var raster=Enumerable.Repeat(unchecked((int)0xfff5f5f5),120*130).ToArray();
+            for(int y=32;y<106;y++) raster[y*120+91]=unchecked((int)0xff07c160);
+            Assert(WeChatMixedCaret.HasVisibleCaret(raster,120,130));
+            for(int y=32;y<106;y++) for(int x=82;x<91;x++) raster[y*120+x]=unchecked((int)0xff07c160);
+            Assert(!WeChatMixedCaret.HasVisibleCaret(raster,120,130));
             var order=new WechatMixedDraft.Part[]{new("首行\n次行",null),new(null,new byte[]{18}),new("末行",null)};
             var ok=WechatMixedDraft.FillOrdered(order,()=>true,part=>{
                 observed.Add(part.Text ?? "图片"+part.Png![0]);return System.Threading.Tasks.Task.FromResult<string?>(null);
