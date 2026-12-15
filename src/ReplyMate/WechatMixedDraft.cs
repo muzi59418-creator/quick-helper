@@ -17,14 +17,14 @@ internal static class WechatMixedDraft
     const int MaxParts=7;
     const int MaxEncoded=9*1024*1024;
     const int MaxSource=20*1024*1024;
-    internal static bool IsMixedCandidate(Entry e) =>
-        e.DeletedAt==null && e.Parts.Count is >=2 and <=MaxParts &&
+    internal static bool IsImageDraftCandidate(Entry e) =>
+        e.DeletedAt==null && e.Parts.Count is >=1 and <=MaxParts &&
         e.Parts.All(x=>x.Kind is "text" or "image") &&
-        e.Parts.Any(x=>x.Kind=="image") && e.Parts.Any(x=>x.Kind=="text");
+        e.Parts.Any(x=>x.Kind=="image");
 
     internal static IReadOnlyList<Part> Prepare(Entry e,Func<ContentPart,string> path)
     {
-        if(!IsMixedCandidate(e)) throw new InvalidDataException("只支持最多七段文字与图片，不包含本地文件。");
+        if(!IsImageDraftCandidate(e)) throw new InvalidDataException("只支持最多七段文字与图片，不包含本地文件。");
         var ordered=new List<Part>();
         long encoded=0;
         foreach(var part in e.Parts)
@@ -82,7 +82,7 @@ internal static class WechatMixedDraft
 
     internal static async Task<string?> FillOrdered(IReadOnlyList<Part> ordered,Func<bool> safe,Func<Part,Task<string?>> paste)
     {
-        if(ordered.Count is <2 or >MaxParts || ordered.Any(p=>(p.Text==null)==(p.Png==null)))
+        if(ordered.Count is <1 or >MaxParts || !ordered.Any(p=>p.Png!=null) || ordered.Any(p=>(p.Text==null)==(p.Png==null)))
             return "图文格式未核对";
         for(int i=0;i<ordered.Count;i++)
         {

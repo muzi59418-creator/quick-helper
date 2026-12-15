@@ -821,7 +821,7 @@ public partial class MainWindow : Window
     });
     async void QaText_Click(object sender, RoutedEventArgs e) => await QaFill();
     bool SupportsMixedGesture(Entry row) => portableWechatText && weChatQa!=null && target?.AppName=="微信" &&
-        store.Data.Settings.DoubleClickAction=="fill" && WechatMixedDraft.IsMixedCandidate(row);
+        store.Data.Settings.DoubleClickAction=="fill" && WechatMixedDraft.IsImageDraftCandidate(row);
 
     async Task QaFillMixed(Entry row)
     {

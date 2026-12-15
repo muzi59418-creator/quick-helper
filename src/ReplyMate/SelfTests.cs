@@ -25,6 +25,13 @@ public static class SelfTests
             Assert(WeChatMixedCaret.HasVisibleCaret(raster,120,130));
             for(int y=32;y<106;y++) for(int x=82;x<91;x++) raster[y*120+x]=unchecked((int)0xff07c160);
             Assert(!WeChatMixedCaret.HasVisibleCaret(raster,120,130));
+            Assert(WechatMixedDraft.IsImageDraftCandidate(new Entry { Parts=new(){new(){Kind="image",Asset="sample.png"}} }));
+            Assert(!WechatMixedDraft.IsImageDraftCandidate(new Entry { Parts=new(){new(){Kind="file",Asset="sample.pdf"}} }));
+            Assert(!WechatMixedDraft.IsImageDraftCandidate(new Entry { Parts=new(){new(){Text="纯文字"}} }));
+            int singleWrites=0;
+            var soloIssue=WechatMixedDraft.FillOrdered(new WechatMixedDraft.Part[]{new(null,new byte[]{18})},
+                ()=>true, part=>{if(part.Png!=null)singleWrites++; return System.Threading.Tasks.Task.FromResult<string?>(null);}).GetAwaiter().GetResult();
+            Assert(soloIssue==null && singleWrites==1);
             var order=new WechatMixedDraft.Part[]{new("首行\n次行",null),new(null,new byte[]{18}),new("末行",null)};
             var ok=WechatMixedDraft.FillOrdered(order,()=>true,part=>{
                 observed.Add(part.Text ?? "图片"+part.Png![0]);return System.Threading.Tasks.Task.FromResult<string?>(null);
