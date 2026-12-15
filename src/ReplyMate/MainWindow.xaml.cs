@@ -947,10 +947,12 @@ public partial class MainWindow : Window
     {
         var dialog = new OpenFileDialog { Filter = "文字表格 (*.xlsx;*.csv)|*.xlsx;*.csv|Excel 工作簿 (*.xlsx)|*.xlsx|CSV 文字表格 (*.csv)|*.csv" };
         if (dialog.ShowDialog(this) != true) return;
+        if (new FileInfo(dialog.FileName).Length > 25 * 1024 * 1024)
+            throw new InvalidDataException("表格超过 25 MB，请拆成多个模板。");
         var preview = Path.GetExtension(dialog.FileName).ToLowerInvariant() switch
         {
-            ".xlsx" => new CsvImportDialog(XlsxTextTransfer.ReadFirstVisibleSheet(dialog.FileName), store, groupScope),
-            ".csv" => new CsvImportDialog(File.ReadAllText(dialog.FileName), store, groupScope),
+            ".xlsx" => new CsvImportDialog(XlsxTextTransfer.ReadFirstVisibleSheet(dialog.FileName), store, groupScope, requireTemplate:true),
+            ".csv" => new CsvImportDialog(File.ReadAllText(dialog.FileName), store, groupScope, requireTemplate:true),
             _ => throw new InvalidDataException("请选择 .xlsx 或 UTF-8 CSV 表格。旧 .xls 可以在 Excel 中另存为 .xlsx。")
         };
         preview.Owner = this;

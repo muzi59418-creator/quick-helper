@@ -841,10 +841,12 @@ public sealed class SettingsDialog : AppDialog
             p.Children.Add(Ui.Label(label)); field.Width=255; field.HorizontalAlignment=HorizontalAlignment.Left;
             System.Windows.Automation.AutomationProperties.SetName(field,label); p.Children.Add(field);
         }
+        Action? afterClose = null;
+        Closed += (_,_) => { if(afterClose is Action action) Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,action); };
         void ActionButton(StackPanel p,string name,Action? action)
         {
             if (action==null) return;
-            var b=Ui.Button(name,()=>{Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,action); Close();},true);
+            var b=Ui.Button(name,()=>{afterClose=action; Close();},true);
             b.HorizontalAlignment=HorizontalAlignment.Left; p.Children.Add(b);
         }
 
@@ -855,7 +857,7 @@ public sealed class SettingsDialog : AppDialog
         Field(common,"双击话术时",click);
         var send=new CheckBox { Content="开启直接发送（仅限已验收的本地测试会话）", IsChecked=s.DirectSend, Margin=new Thickness(4,14,4,4) };
         common.Children.Add(send);
-        common.Children.Add(Ui.Label("微信：选择“填入聊天框（不发送）”并开启微信吸附。先点微信输入框，再单击左箭头或双击纯文字话术，只填入草稿，需手动发送。"));
+        common.Children.Add(Ui.Label("微信：选择“填入聊天框（不发送）”并开启微信吸附。先点微信输入框，双击话术只填入草稿，不发送。左箭头只用于受支持的直接发送，不会改为填入。"));
         var ui=Page("界面设置");
         var theme=new ComboBox { ItemsSource=Preferences.Themes, SelectedValuePath=nameof(ThemeOption.Id),
             ItemTemplate=(DataTemplate)FindResource("ThemePickerItem"), SelectedValue=Preferences.NormalizeTheme(s.Theme) };
@@ -972,7 +974,10 @@ public sealed class SettingsDialog : AppDialog
                 try
                 {
                     if (ThemedPrompt.Confirm(this,"主题尚未保存。取消将恢复原主题，保存将保留新主题。","是否保存主题？","保存"))
+                    {
                         SaveAndClose();
+                        if(!allowClose) afterClose=null;
+                    }
                     else
                     {
                         ApplyPreview(originalTheme);

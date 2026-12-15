@@ -23,17 +23,20 @@ public sealed class CsvImportDialog : AppDialog
     readonly bool template;
     public ImportPreview? Result { get; private set; }
     record ColumnChoice(int Index, string Name);
-    public CsvImportDialog(string csv, LibraryStore store, string? groupId = null)
-        : this(CsvTransfer.Parse(csv.TrimStart('\uFEFF')), store, groupId: groupId) { }
+    public CsvImportDialog(string csv, LibraryStore store, string? groupId = null, bool requireTemplate = false)
+        : this(CsvTransfer.Parse(csv.TrimStart('\uFEFF')), store, groupId: groupId, requireTemplate: requireTemplate) { }
 
-    internal CsvImportDialog(XlsxTextSheet sheet, LibraryStore store, string? groupId = null) : this(sheet.Rows, store, sheet.RowNumbers, sheet.Name, groupId) { }
+    internal CsvImportDialog(XlsxTextSheet sheet, LibraryStore store, string? groupId = null, bool requireTemplate = false)
+        : this(sheet.Rows, store, sheet.RowNumbers, sheet.Name, groupId, requireTemplate) { }
 
-    CsvImportDialog(IReadOnlyList<List<string>> rows, LibraryStore store, IReadOnlyList<int>? rowNumbers = null, string? sheetName = null, string? groupId = null)
+    CsvImportDialog(IReadOnlyList<List<string>> rows, LibraryStore store, IReadOnlyList<int>? rowNumbers = null, string? sheetName = null, string? groupId = null, bool requireTemplate = false)
         : base(store.Data.Settings.Theme)
     {
         this.rows = rows; this.store = store; this.rowNumbers = rowNumbers; this.groupId = groupId;
         if (rows.Count == 0) throw new System.IO.InvalidDataException("表格为空。");
         template = CsvTransfer.IsTemplate(rows[0]);
+        if(requireTemplate && !template)
+            throw new System.IO.InvalidDataException($"第 {rowNumbers?[0] ?? 1} 行第 1–4 列应依次为「标题、正文、一级分类、二级分类」。请下载模板，保留表头后再上传。");
         var detected = CsvTransfer.DetectColumns(rows[0]);
         Title = "导入文字表格 · 预览"; Width = 930; Height = 720; MinWidth = 700; MinHeight = 600;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
