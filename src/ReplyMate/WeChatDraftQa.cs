@@ -60,8 +60,9 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
 
         // null = abort, false = only the blink may be retried, true = freshly witnessed.
         internal bool? Confirm(TargetWindow? owner,DesktopLink.Rect rect,byte[]? title,long now,
-            bool sameForeground,bool searchActive,bool caretVisible) =>
-            sameForeground && !searchActive && Matches(owner,rect,title,now) ? caretVisible : null;
+            bool sameForeground,bool searchActive,bool caretVisible,bool ownSidebarHandoff=false) =>
+            searchActive || !Matches(owner,rect,title,now) ? null :
+            sameForeground ? caretVisible : ownSidebarHandoff ? false : null;
 
         // A matched list gesture may request one return, never a paste. This
         // cannot manufacture evidence from a sidebar caret or restart the clock.
@@ -356,21 +357,47 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     {
         origin=new Point { X=box.Left,Y=box.Top };
         DraftTrace.Mark(DraftEvent.ComposerDown);
-        if (CaptureTitle() is byte[] title && DesktopLink.GetForegroundWindow()==candidate.Handle &&
+        if (CaptureTitle(box.Width) is byte[] title && DesktopLink.GetForegroundWindow()==candidate.Handle &&
             AutoClickIsFresh(at,Environment.TickCount64)) autoPending=new(candidate,box,title,at);
         else DraftTrace.Mark(DraftEvent.ReleaseDenied);
     }
 
     // A list press during the blink must not cancel a real composer click. Never
     // extend the original 850 ms or let a sidebar press manufacture permission.
+    // A WPF mouse-down can move the foreground between the timer's initial
+    // sample and either capture. Only suspend the same unconfirmed press on
+    // our bound panel. Do not grant evidence here, extend its deadline, read
+    // the background, or accept a second handoff during a return.
+    bool HoldSidebarBlink(ComposerPress click)
+    {
+        if (returningForCaret!=null || !PendingAtSidebar(click) ||
+            !ReferenceEquals(boundCandidate?.Invoke(sidebar,false),click.Owner)) return false;
+        DraftTrace.Mark(DraftEvent.BlinkHandoff);
+        return true;
+    }
     bool? InspectAwaitingCaret(ComposerPress click)
     {
-        if (!Current()) return null;
-        var title=CaptureTitle();
-        var search=SearchActive();
-        var caret=!search && Caret();
+        if (!TargetMatches()) return null;
+        var active=DesktopLink.GetForegroundWindow();
+        if (active!=click.Owner.Handle)
+        {
+            if (active==sidebar && HoldSidebarBlink(click)) return false;
+            DraftTrace.Mark(DraftEvent.LostFocus);
+            return null;
+        }
+        var frame=CaptureHeader();
+        bool search=frame?.SearchActive!=false;
+        active=DesktopLink.GetForegroundWindow();
+        bool caret=false;
+        if (!search && active==click.Owner.Handle)
+        {
+            caret=Caret();
+            active=DesktopLink.GetForegroundWindow();
+        }
+        if (!TargetMatches()) return null;
         var now=Environment.TickCount64;
-        var result=click.Confirm(target,rect,title,now,Current(),search,caret);
+        var result=click.Confirm(target,rect,frame?.Title,now,active==click.Owner.Handle,search,caret,
+            active==sidebar && !search && HoldSidebarBlink(click));
         if (result==null)
             DraftTrace.Mark(search ? DraftEvent.SearchBlocked : !AutoClickIsFresh(click.At,now)
                 ? DraftEvent.BlinkExpired : DraftEvent.TitleChanged);
@@ -379,8 +406,12 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     void ConfirmCaret(ComposerPress click)
     {
         if (!ReferenceEquals(awaitingCaret,click)) return;
-        if (!Current() || !click.Matches(target,rect,proof,Environment.TickCount64))
-        { Disarm(); return; }
+        var active=DesktopLink.GetForegroundWindow();
+        if (active!=click.Owner.Handle || !TargetMatches() || !click.Matches(target,rect,proof,Environment.TickCount64))
+        {
+            if (active==sidebar && HoldSidebarBlink(click)) return;
+            DraftTrace.Mark(DraftEvent.BlinkDenied); Disarm(); return;
+        }
         awaitingCaret=null; allowed=true; lastEditorAt=Environment.TickCount64;
         DraftTrace.Mark(DraftEvent.Ready,lastEditorAt);
         if (previewTextOnly) FreshComposer?.Invoke(click.Owner);
@@ -457,7 +488,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         {
             if (pressed && !down && (!GetCursorPos(out var location) ||
                 !DesktopLink.GetWindowRect(sidebar,out var bounds) || location.X<bounds.Left || location.X>=bounds.Right ||
-                location.Y<bounds.Top || location.Y>=bounds.Bottom)) Disarm();
+                location.Y<bounds.Top || location.Y>=bounds.Bottom))
+            { DraftTrace.Mark(DraftEvent.OutsidePress); Disarm(); }
             else ObserveAwaitingCaret(click);
             down=pressed;
             return;
@@ -827,18 +859,19 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         return read != null && proof != null && CryptographicOperations.FixedTimeEquals(read,proof);
     }
 
+    WeChatDraftHeader? CaptureHeader() => Capture(WeChatDraftHeader.X,WeChatDraftHeader.Y,
+        WeChatDraftHeader.Width(rect.Width),WeChatDraftHeader.Height,WeChatDraftHeader.Read,null);
     bool SameHeader()
     {
-        var frame=Capture(WeChatDraftHeader.X,WeChatDraftHeader.Y,WeChatDraftHeader.Width,
-            WeChatDraftHeader.Height,WeChatDraftHeader.Read,null);
+        var frame=CaptureHeader();
         DraftEvent? failure=frame==null ? DraftEvent.RecheckTitle : frame.Failure(proof);
         if (failure==null) return true;
         DraftTrace.Mark(failure.Value);
         return false;
     }
 
-    byte[]? CaptureTitle() => !enterprise ? Capture(WeChatDraftHeader.TitleX,WeChatDraftHeader.TitleY,
-        WeChatDraftHeader.TitleWidth,WeChatDraftHeader.TitleHeight,WeChatDraftHeader.TitleOnly,null)
+    byte[]? CaptureTitle(int? frameWidth=null) => !enterprise ? Capture(WeChatDraftHeader.TitleX,WeChatDraftHeader.TitleY,
+        WeChatDraftHeader.TitleWidth(frameWidth ?? rect.Width),WeChatDraftHeader.TitleHeight,WeChatDraftHeader.TitleOnly,null)
         : Capture(422,26,128,28, b => {
         using var output = new MemoryStream();
         b.Save(output, System.Drawing.Imaging.ImageFormat.Bmp);

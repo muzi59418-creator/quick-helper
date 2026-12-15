@@ -903,6 +903,7 @@ public static class SelfTests
         Test("吸附总开关：图形、选择持久化、移除状态条",()=>DockInteractionChecks.Controls(root));
         Test("二级分类：真实 WPF 展开、双击标题填入合成草稿、失焦阻断",()=>DockInteractionChecks.Nested(root));
         Test("微信输入框：按下至光标恢复期间核对原窗口、位置、标题和时限",DraftFocusChecks.TimedProof);
+        Test("微信快速双击：闪烁采样中交给侧栏只暂停，返回原会话重新复核",DraftFocusChecks.BlinkHandoff);
         Test("微信首次点击：仅按住原输入框至微信激活才重取凭证，原始时限不延长",()=>DraftFocusChecks.Activation(true));
         Test("微信首次点击：松开、遮挡、拖动、换窗、重绑、过期均拒绝",()=>DraftFocusChecks.Activation(false));
         Test("微信连续双击：只接受空白起点、唯一末尾光标及原草稿轮廓",DraftAppendChecks.Surface);

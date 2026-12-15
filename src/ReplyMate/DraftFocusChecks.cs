@@ -123,9 +123,16 @@ internal static class DraftFocusChecks
 
     internal static void ChangedChat()
     {
-        using var frame=new System.Drawing.Bitmap(WeChatDraftHeader.Width,WeChatDraftHeader.Height);
+        foreach (int frameWidth in new[]{650,778,792,806,1120,1450}) ChangedChat(frameWidth);
+    }
+
+    static void ChangedChat(int frameWidth)
+    {
+        using var frame=new System.Drawing.Bitmap(WeChatDraftHeader.Width(frameWidth),WeChatDraftHeader.Height);
         var title=new System.Drawing.Rectangle(WeChatDraftHeader.TitleX-WeChatDraftHeader.X,
-            WeChatDraftHeader.TitleY-WeChatDraftHeader.Y,WeChatDraftHeader.TitleWidth,WeChatDraftHeader.TitleHeight);
+            WeChatDraftHeader.TitleY-WeChatDraftHeader.Y,WeChatDraftHeader.TitleWidth(frameWidth),WeChatDraftHeader.TitleHeight);
+        Check(title.Width>128 && WeChatDraftHeader.X+title.Right==frameWidth-WeChatDraftHeader.Toolbar,
+            "长标题未按窗口宽度核对或覆盖了工具栏");
         var search=new System.Drawing.Rectangle(0,0,WeChatDraftHeader.SearchWidth,WeChatDraftHeader.Height);
         byte[]? Standalone()
         {
@@ -136,7 +143,7 @@ internal static class DraftFocusChecks
         Check(WeChatDraftHeader.Read(frame)!.Failure(first)==null,"同一会话标题读取不一致");
         // Changing either end of the title must revoke the old witness,
         // including when switching back to the first conversation.
-        foreach (int x in new[]{title.Left,title.Right-1})
+        foreach (int x in new[]{title.Left,title.Left+128,title.Right-1})
         {
             frame.SetPixel(x,title.Top,System.Drawing.Color.Black);
             var second=Standalone()!;
@@ -154,6 +161,32 @@ internal static class DraftFocusChecks
         Check(WeChatDraftHeader.Read(frame)!.Failure(first)==DraftEvent.RecheckSearch &&
             WeChatDraftHeader.SearchOnly(band) && WeChatDraftHeader.Read(band)==null &&
             WeChatDraftHeader.SearchOnly(frame),"活动搜索或不明窗口未被阻断");
+    }
+
+    internal static void BlinkHandoff()
+    {
+        var panel=(IntPtr)11;
+        var box=new DesktopLink.Rect { Left=12,Top=5,Right=804,Bottom=949 };
+        var title=new byte[]{7,11,2};
+        var click=new WeChatDraftQa.ComposerPress(Chat,box,title,39750);
+        Check(click.Confirm(Chat,box,title,39922,true,false,false)==false &&
+            click.Confirm(Chat,box,title,40078,false,false,true,true)==false &&
+            click.Confirm(Chat,box,title,40235,false,false,false,true)==false,
+            "切到本侧栏可保持待复核，不能沿用切前看见的光标");
+        Check(click.Confirm(Chat,box,title,40078,false,true,false,true)==null &&
+            click.Confirm(Chat,box,new byte[]{7,11,3},40078,false,false,false,true)==null &&
+            click.Confirm(Chat,box,title,40601,false,false,true,true)==null &&
+            click.Confirm(Chat,box,title,40078,false,false,true)==null &&
+            click.Confirm(Chat with {},box,title,40078,false,false,true,true)==null,
+            "换窗、换标题、搜索、过期均应撤销");
+        var active=panel;
+        int requests=0,reads=0;
+        long now=40235;
+        var ok=click.RecheckFromSidebar(panel,()=>true,()=>active,hwnd=>{
+            requests++; active=hwnd; return true;
+        },()=>now,()=>click.Confirm(Chat,box,title,now,active==Chat.Handle,false,++reads==3),
+            ms=>{now+=ms;return Task.CompletedTask;}).GetAwaiter().GetResult();
+        Check(ok && requests==1 && reads==3 && now==40285,"双击后必须返回原会话重新看见光标");
     }
 
     internal static void ResizedCaret()

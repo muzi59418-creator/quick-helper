@@ -7,28 +7,38 @@ using System.Security.Cryptography;
 namespace ReplyMate;
 
 // One frame, two witnesses: a focus change can otherwise land between the two
-// expensive screen reads. Only the same search band and title as before take
-// part in the decision. Keep no pixels and never persist the digest.
+// expensive screen reads. Include the available title beyond its initial
+// prefix, reserving space for the changing toolbar at the right hand side.
+// Keep no pixels and never persist the digest. Identical visible titles still
+// cannot identify a recipient, so this is never a send authorization.
 internal sealed record WeChatDraftHeader(bool SearchActive,byte[] Title)
 {
     internal const int X=119,Y=33,SearchWidth=235,Height=58,TitleX=311,TitleY=45,
-        TitleWidth=128,TitleHeight=28,Width=TitleX-X+TitleWidth;
+        TitleHeight=28,Toolbar=160,MinTitle=650-TitleX-Toolbar,
+        MaxTitle=WeChatComposerLayout.MaxFrameWidth-TitleX-Toolbar;
+    internal static int TitleWidth(int frameWidth) => Math.Clamp(frameWidth-TitleX-Toolbar,MinTitle,MaxTitle);
+    internal static int Width(int frameWidth) => TitleX-X+TitleWidth(frameWidth);
 
     internal DraftEvent? Failure(byte[]? expected) => SearchActive ? DraftEvent.RecheckSearch :
         expected==null || !CryptographicOperations.FixedTimeEquals(Title,expected) ? DraftEvent.RecheckTitle : null;
 
     internal static WeChatDraftHeader? Read(Bitmap frame)
     {
-        if (frame.Width!=Width || frame.Height!=Height) return null;
+        int width=frame.Width, span=width-(TitleX-X);
+        if (span is <MinTitle or >MaxTitle || frame.Height!=Height) return null;
         return Sample<WeChatDraftHeader?>(frame,pixels =>
-            new(Search(pixels,Width),HashTitle(pixels,Width,TitleX-X,TitleY-Y)),null);
+            new(Search(pixels,width),HashTitle(pixels,width,TitleX-X,TitleY-Y,span)),null);
     }
 
     internal static bool SearchOnly(Bitmap frame) => frame.Width!=SearchWidth || frame.Height!=Height ||
         Sample(frame,pixels => Search(pixels,SearchWidth),true);
 
-    internal static byte[]? TitleOnly(Bitmap frame) => frame.Width!=TitleWidth || frame.Height!=TitleHeight ?
-        null : Sample<byte[]?>(frame,pixels => HashTitle(pixels,TitleWidth,0,0),null);
+    internal static byte[]? TitleOnly(Bitmap frame)
+    {
+        int span=frame.Width;
+        return span is <MinTitle or >MaxTitle || frame.Height!=TitleHeight ?
+            null : Sample<byte[]?>(frame,pixels => HashTitle(pixels,span,0,0,span),null);
+    }
 
     static T Sample<T>(Bitmap frame,Func<int[],T> read,T unavailable)
     {
@@ -62,11 +72,11 @@ internal sealed record WeChatDraftHeader(bool SearchActive,byte[] Title)
         return false;
     }
 
-    static byte[] HashTitle(int[] pixels,int stride,int x,int y)
+    static byte[] HashTitle(int[] pixels,int stride,int x,int y,int span)
     {
         using var digest=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         for(int row=0; row<TitleHeight; ++row)
-            digest.AppendData(MemoryMarshal.AsBytes(pixels.AsSpan((row+y)*stride+x,TitleWidth)));
+            digest.AppendData(MemoryMarshal.AsBytes(pixels.AsSpan((row+y)*stride+x,span)));
         return digest.GetHashAndReset();
     }
 }
