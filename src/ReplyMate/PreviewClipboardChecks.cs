@@ -364,6 +364,53 @@ internal static class PreviewClipboardChecks
                 original.Same(settled) && !original.Same(Frame("text")) && !original.Same(Frame("second")) &&
                 !original.Same(Frame("different")));
         });
+        test("微信图片草稿：稀疏的浅色长宽比图片按真实来源验证，并拒绝额外内容",()=>{
+            const int stride=448,height=176,x0=12,y0=8,w=200,h=134;
+            // Synthetic, 20% foreground coverage. Independently placed
+            // blocks require a full-card match; no real commercial asset.
+            using var source=new System.Drawing.Bitmap(w,h);
+            using(var gfx=System.Drawing.Graphics.FromImage(source))
+            {
+                gfx.Clear(System.Drawing.Color.FromArgb(254,249,239));
+                using var red=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(197,62,43));
+                using var dark=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(71,56,48));
+                gfx.FillRectangle(red,10,7,175,7);
+                gfx.FillRectangle(red,9,27,76,11);
+                gfx.FillRectangle(red,105,27,74,11);
+                gfx.FillRectangle(red,20,113,170,7);
+                for(int row=0;row<5;row++)
+                {
+                    gfx.FillRectangle(dark,12,52+row*10,50,3);
+                    gfx.FillRectangle(dark,111,52+row*10,68,3);
+                }
+            }
+            using var png=new System.IO.MemoryStream();
+            source.Save(png,System.Drawing.Imaging.ImageFormat.Png);
+            var proof=WeChatDraftQa.PictureSource.FromPng(png.ToArray());
+            Check(proof!=null);
+            WeChatDraftQa.ImageCue Frame(string variant)
+            {
+                var pixels=new int[stride*height]; Array.Fill(pixels,0xf8f8f8);
+                if(variant!="blank")
+                    for(int y=0;y<h;y++)
+                        for(int x=0;x<w;x++)
+                        {
+                            var p=source.GetPixel(x,y);
+                            pixels[(y+y0)*stride+x+x0]=variant=="other" ? (p.B<<16)|(p.G<<8)|p.R : p.ToArgb();
+                        }
+                if(variant!="original")
+                    for(int y=y0+7;y<y0+h;y++) pixels[y*stride+x0+w+1]=0x519b75;
+                if(variant=="append") for(int y=151;y<163;y++) Array.Fill(pixels,0x252525,y*stride+12,10);
+                if(variant=="duplicate") for(int y=40;y<120;y++) Array.Fill(pixels,0x95713e,y*stride+260,120);
+                return WeChatDraftQa.ImageCue.FromPixels(pixels,stride,height,source:proof);
+            }
+            var staged=Frame("original");
+            var ready=Frame("caret");
+            Check(staged.SourceMatch!=null && ready.SourceMatch!=null &&
+                !staged.Hash.SequenceEqual(ready.Hash) && staged.Same(ready));
+            Check(Frame("blank").SourceMatch==null && Frame("other").SourceMatch==null &&
+                Frame("append").SourceMatch==null && Frame("duplicate").SourceMatch==null);
+        });
         static Fake WeChatMenuCopy()
         {
             var f=new Fake(false);

@@ -911,7 +911,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
                 var matching=stagedImage is {} prior && prior.Window==target.Handle && prior.Process==target.ProcessId &&
                     prior.Editor==editor && prior.Bounds.Equals(rect) && CryptographicOperations.FixedTimeEquals(prior.Title,proof)
                     ? prior : null;
-                var before=CurrentImage(matching?.Before?.Divider);
+                var before=CurrentImage(matching?.Before?.Divider,
+                    matching?.Source.AsSpan().SequenceEqual(source)==true ? matching.RenderedSource : null);
                 if (arrow!=null && stagedImage is {} receipt)
                 {
                     var action=receipt.Decide(target.Handle,target.ProcessId,editor,rect,proof,source,before,
@@ -928,8 +929,9 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
                     arrow?.MediaObserver);
                 if (result==null && ThisEditor())
                 {
+                    var rendering=before?.Empty==true ? PictureSource.FromPng(png) : null;
                     stagedImage=new(target.Handle,target.ProcessId,editor,rect,proof,source,before,
-                        CurrentImage(before?.Divider),Environment.TickCount64);
+                        CurrentImage(before?.Divider,rendering),Environment.TickCount64) { RenderedSource=rendering };
                     arrow?.TrackImage(stagedImage);
                 }
                 return result;

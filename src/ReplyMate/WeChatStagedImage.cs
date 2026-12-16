@@ -17,6 +17,7 @@ internal sealed partial class WeChatDraftQa
         byte[] Title,byte[] Source,ImageCue? Before,ImageCue? After,long Created)
     {
         internal bool Requested { get; set; }
+        internal PictureSource? RenderedSource { get; init; }
         internal ImageAction Decide(nint window,int process,nint editor,DesktopLink.Rect bounds,byte[]? title,
             byte[] source,ImageCue? current,long now,Action<ArrowStage>? diagnostic=null)
         {
@@ -33,9 +34,10 @@ internal sealed partial class WeChatDraftQa
             if (current==null) return Stop(ArrowStage.ArrowImageNoLiveFrame);
             if (!After.Same(current))
             {
-                if(After.Picture==null) return Stop(ArrowStage.ArrowImageInitialShapeUnknown);
-                if(current.Picture==null) return Stop(ArrowStage.ArrowImageLiveShapeUnknown);
-                if(After.Picture.Box!=current.Picture.Box) return Stop(ArrowStage.ArrowImageCardMoved);
+                if(After.Picture==null && After.SourceMatch==null) return Stop(ArrowStage.ArrowImageInitialShapeUnknown);
+                if(current.Picture==null && current.SourceMatch==null) return Stop(ArrowStage.ArrowImageLiveShapeUnknown);
+                if((After.SourceMatch?.Box ?? After.Picture?.Box)!=(current.SourceMatch?.Box ?? current.Picture?.Box))
+                return Stop(ArrowStage.ArrowImageCardMoved);
                 return Stop(ArrowStage.ArrowImageHashChanged);
             }
             return ImageAction.UseExisting;
@@ -56,7 +58,7 @@ internal sealed partial class WeChatDraftQa
         static int R(int p)=>(byte)(p>>16);
         static int G(int p)=>(byte)(p>>8);
         static int B(int p)=>(byte)p;
-        static bool Ink(int p)
+        internal static bool Ink(int p)
         {
             int lo=Math.Min(R(p),Math.Min(G(p),B(p))),hi=Math.Max(R(p),Math.Max(G(p),B(p)));
             return lo<224 || hi-lo>20;
@@ -96,20 +98,7 @@ internal sealed partial class WeChatDraftQa
             }
             if(top<0 || bottom-top<28 || occupied*2<(right-left)*(bottom-top)) return null;
             var box=Rectangle.FromLTRB(left,top,right,bottom);
-            var fringe=box;
-            fringe.Inflate(1,1); // one antialiased frame pixel, not a text line
-            int gx=-1,ex=-1,gy=height,ey=-1,green=0;
-            for(int y=0;y<height;++y)
-                for(int x=0;x<width;++x)
-                {
-                    int p=pixels[y*width+x];
-                    if(fringe.Contains(x,y) || !Ink(p)) continue;
-                    if(x<right || x>right+11 || y<top-4 || y>bottom+6 || !InsertionGreen(p)) return null;
-                    if(gx<0 || x<gx) gx=x;
-                    ex=Math.Max(ex,x); gy=Math.Min(gy,y); ey=Math.Max(ey,y); green++;
-                }
-            int greenHeight=ey-gy+1;
-            if(green!=0 && (ex-gx>2 || greenHeight<12 || green<greenHeight*0.85)) return null;
+            if (!OutsideClear(pixels,width,height,box)) return null;
 
             // Preserve local color and contrast, not just a single average
             // or a color count. The summaries contain no screenshot pixels.
@@ -134,13 +123,33 @@ internal sealed partial class WeChatDraftQa
                 }
             return new(box,signature);
         }
+
+        internal static bool OutsideClear(int[] pixels,int width,int height,Rectangle box)
+        {
+            int top=box.Top,bottom=box.Bottom,right=box.Right;
+            var fringe=box;
+            fringe.Inflate(1,1); // one antialiased frame pixel, not a text line
+            int gx=-1,ex=-1,gy=height,ey=-1,green=0;
+            for(int y=0;y<height;++y)
+                for(int x=0;x<width;++x)
+                {
+                    int p=pixels[y*width+x];
+                    if(fringe.Contains(x,y) || !Ink(p)) continue;
+                    if(x<right || x>right+11 || y<top-4 || y>bottom+6 || !InsertionGreen(p)) return false;
+                    if(gx<0 || x<gx) gx=x;
+                    ex=Math.Max(ex,x); gy=Math.Min(gy,y); ey=Math.Max(ey,y); green++;
+                }
+            int greenHeight=ey-gy+1;
+            return green==0 || ex-gx<=2 && greenHeight>=12 && green>=greenHeight*0.85;
+        }
     }
 
-    internal sealed record ImageCue(byte[] Hash,bool Empty,int Divider,PictureMark? Picture)
+    internal sealed record ImageCue(byte[] Hash,bool Empty,int Divider,PictureMark? Picture,PictureSource.Match? SourceMatch)
     {
         internal bool Same(ImageCue? other)=>other!=null &&
-            (CryptographicOperations.FixedTimeEquals(Hash,other.Hash) || Picture?.Same(other.Picture)==true);
-        internal static ImageCue FromPixels(int[] pixels,int width,int height,int? divider=null)
+            (CryptographicOperations.FixedTimeEquals(Hash,other.Hash) || Picture?.Same(other.Picture)==true ||
+             SourceMatch?.Same(other.SourceMatch)==true);
+        internal static ImageCue FromPixels(int[] pixels,int width,int height,int? divider=null,PictureSource? source=null)
         {
             // Normalize just a thin blinking insertion bar against its paper
             // on the right. Image color changes (including greens) must not
@@ -180,7 +189,8 @@ internal sealed partial class WeChatDraftQa
             }
             bool empty=Array.TrueForAll(pixels,p=>p==0xffffff);
             return new(SHA256.HashData(MemoryMarshal.AsBytes(pixels.AsSpan())),empty,left,
-                empty ? null : PictureMark.FromPixels(pixels,width,height));
+                empty ? null : PictureMark.FromPixels(pixels,width,height),
+                empty ? null : source?.Find(pixels,width,height));
         }
 
         // Find a neutral vertical pane separator continuing from the very top
@@ -225,7 +235,7 @@ internal sealed partial class WeChatDraftQa
         return new Rectangle(left,composerY,width-left-24,Math.Min(176,height-composerY-65));
     }
 
-    ImageCue? CurrentImage(int? divider=null)
+    ImageCue? CurrentImage(int? divider=null,PictureSource? source=null)
     {
         var area=ImageReceiptArea(rect.Width,rect.Height,590+composerOffset);
         if (area.Width<250 || area.Width>WeChatMixedCaret.MaxBand+10 || area.Height<64 || !OwnPane(area)) return null;
@@ -240,7 +250,7 @@ internal sealed partial class WeChatDraftQa
                     Marshal.Copy(map.Scan0,pixels,0,pixels.Length);
                 }
                 finally { image.UnlockBits(map); }
-                return ImageCue.FromPixels(pixels,image.Width,image.Height,divider);
+                return ImageCue.FromPixels(pixels,image.Width,image.Height,divider,source);
             }
             finally { Array.Clear(pixels); }
         },null);
