@@ -30,7 +30,14 @@ internal sealed partial class WeChatDraftQa
             if (editor==0 || editor!=Editor || !bounds.Equals(Bounds)) return Stop(ArrowStage.ArrowImageEditorChanged);
             if (Before==null || !Before.Empty) return Stop(ArrowStage.ArrowImageNoBlankBefore);
             if (After==null || After.Empty) return Stop(ArrowStage.ArrowImageNoCardAfter);
-            if (current==null || !After.Same(current)) return Stop(ArrowStage.ArrowImageHashChanged);
+            if (current==null) return Stop(ArrowStage.ArrowImageNoLiveFrame);
+            if (!After.Same(current))
+            {
+                if(After.Picture==null) return Stop(ArrowStage.ArrowImageInitialShapeUnknown);
+                if(current.Picture==null) return Stop(ArrowStage.ArrowImageLiveShapeUnknown);
+                if(After.Picture.Box!=current.Picture.Box) return Stop(ArrowStage.ArrowImageCardMoved);
+                return Stop(ArrowStage.ArrowImageHashChanged);
+            }
             return ImageAction.UseExisting;
         }
     }
