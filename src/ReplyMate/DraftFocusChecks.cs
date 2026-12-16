@@ -611,7 +611,7 @@ internal static class DraftFocusChecks
             // retained failed row, even after a new, independent composer click.
             draft.GestureBlock=WeChatDraftQa.RetryHint;
             Down(first,1); Down(first,2);
-            Check(Notice().Contains("0.3 秒") && Notice().Contains("未填入、未发送") &&
+            Check(Notice().Contains("当前聊天") && !Notice().Contains("按住") && Notice().Contains("未填入、未发送") &&
                 draft.Inputs.Count==0 && !window.ActionNotice.IsHitTestVisible,"缺少可操作的点击恢复说明。");
             window.FreshComposerObserved(Chat with {});
             Check(Notice().Contains("未填入"),"其他窗口不得改变原提示。");

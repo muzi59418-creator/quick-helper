@@ -1,0 +1,159 @@
+using System;
+using System.Buffers;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+namespace ReplyMate;
+
+internal sealed partial class WeChatDraftQa
+{
+    // Qt draws its editor in the top-level Weixin HWND. After selecting
+    // a chat that HWND has native focus but the empty editor often has no caret.
+    // A scoped focus request is NOT proof of focus. The ordinary foreground
+    // checks still have to see a fresh live caret before any content can move.
+    bool TryFocusIdleComposer(ComposerPress press,Func<bool> samePending)
+    {
+        if (!press.ExplicitForegroundPair || !previewTextOnly || enterprise ||
+            press.ForegroundEditor==0 || press.Owner.AppName!="微信") return false;
+        var area=WeChatIdleComposer.Probe(rect.Width,rect.Height,590+composerOffset);
+        var title=new Rectangle(WeChatDraftHeader.TitleX,WeChatDraftHeader.TitleY,
+            WeChatDraftHeader.TitleWidth(rect.Width),WeChatDraftHeader.TitleHeight);
+        bool CurrentOwner()=>samePending() && Current() && !DesktopLink.KeyDown(1) && !Interrupt() &&
+            !DesktopLink.KeyDown(0x5b) && !DesktopLink.KeyDown(0x5c) &&
+            EditorOwner()==press.ForegroundEditor && OwnPane(title) && OwnPane(area) && SameHeader() &&
+            Current() && EditorOwner()==press.ForegroundEditor && samePending();
+        System.Drawing.Point? Locate()=>Capture(area.Left,area.Top,area.Width,area.Height,WeChatIdleComposer.Locate,null);
+        if (area.IsEmpty || !CurrentOwner() || Locate() is not {} first || !CurrentOwner() ||
+            Locate()!=first) return false;
+
+        var point=new Point{X=origin.X+area.Left+first.X,Y=origin.Y+area.Top+first.Y};
+        var dest=WindowFromPoint(point);
+        var local=point;
+        if (dest==0 || dest!=press.ForegroundEditor || GetAncestor(dest,2)!=press.Owner.Handle ||
+            GetWindowThreadProcessId(dest,out var pid)==0 || pid!=press.Owner.ProcessId ||
+            !ScreenToClient(dest,ref local) || !GetClientRect(dest,out var client) ||
+            local.X<0 || local.Y<0 || local.X>=client.Width || local.Y>=client.Height ||
+            !CurrentOwner() || WindowFromPoint(point)!=dest) return false;
+
+        // Target only the measured empty text field, never the desktop cursor,
+        // a chat row, the send control, a saved point, or a background window.
+        // Keep the release paired even if the target stalls handling the down.
+        nint xy=(local.Y<<16)|local.X;
+        const uint blockAbortIfHung=0x0003;
+        var downResult=SendMessageTimeoutW(dest,0x0201,1,xy,blockAbortIfHung,80,out _);
+        if (GetWindowThreadProcessId(dest,out var after)==0 || after!=pid || GetAncestor(dest,2)!=press.Owner.Handle)
+            return false;
+        var upResult=SendMessageTimeoutW(dest,0x0202,0,xy,blockAbortIfHung,80,out _);
+        return downResult!=0 && upResult!=0 && CurrentOwner();
+    }
+
+    [DllImport("user32.dll")] static extern bool ScreenToClient(nint hwnd,ref Point point);
+    [DllImport("user32.dll",ExactSpelling=true)] static extern nint SendMessageTimeoutW(
+        nint hwnd,uint message,nuint wParam,nint lParam,uint flags,uint timeout,out nuint result);
+}
+
+// Positive identification of the empty, unfocused light-theme Qt text field.
+// Both frame and disabled button positions are measured relative to the current
+// editor, not the screen. Unknown versions/layouts, text, pictures, a live
+// caret, and ambiguous or obstructed shapes must not initiate any mouse event.
+internal static class WeChatIdleComposer
+{
+    internal static Rectangle Probe(int width,int height,int band)
+    {
+        int top=band-24;
+        if (width is <WeChatComposerLayout.MinFrameWidth or >WeChatComposerLayout.MaxFrameWidth ||
+            height is <680 or >1300 || top<0 || height-top is <135 or >385) return Rectangle.Empty;
+        return new Rectangle(305,top,width-315,height-top-11);
+    }
+
+    internal static Point? Locate(Bitmap image)
+    {
+        int w=image.Width,h=image.Height;
+        if (w is <335 or >1135 || h is <124 or >374) return null;
+        var pixels=ArrayPool<int>.Shared.Rent(w*h);
+        try
+        {
+            var map=image.LockBits(new(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+            try
+            {
+                if (map.Stride!=w*4) return null;
+                Marshal.Copy(map.Scan0,pixels,0,w*h);
+            }
+            finally { image.UnlockBits(map); }
+            return Measure(w,h,(x,y)=>pixels[y*w+x]);
+        }
+        finally { ArrayPool<int>.Shared.Return(pixels,clearArray:true); }
+    }
+
+    static int Tone(int argb)
+    {
+        int r=(byte)(argb>>16),g=(byte)(argb>>8),b=(byte)argb;
+        int m=Math.Min(r,Math.Min(g,b));
+        return Math.Max(r,Math.Max(g,b))-m<=15 ? m : -1;
+    }
+
+    static Point? Measure(int w,int h,Func<int,int,int> pixel)
+    {
+        // Use only the neighbourhood of the measured editor top. A horizontal
+        // edge in history or the input toolbar is not a valid editor border.
+        if (WeChatComposerLayout.UniqueEditorBorder(92,48,(x,y)=>pixel(44+x,y)) is not int top) return null;
+        int Edge(int start,int step,int count,Func<int,int,int> sample,int span)
+        {
+            for (int i=0;i<count;i++)
+            {
+                int at=start+i*step;
+                bool match=true;
+                for (int j=1;j<=4;j++)
+                {
+                    int k=span*j/5;
+                    int e=Tone(sample(at,k));
+                    if (e is <202 or >237 || Tone(sample(at+step*4,k))-e<7)
+                    { match=false; break; }
+                }
+                if (match) return at;
+            }
+            return -1;
+        }
+        int bottom=Edge(h-4,-1,23,(y,x)=>pixel(x,y),w);
+        if (bottom-top<95) return null;
+        int span=bottom-top-38;
+        int left=Edge(6,1,20,(x,y)=>pixel(x,top+y),span);
+        int right=Edge(w-3,-1,24,(x,y)=>pixel(x,top+y),span);
+        if (left<0 || right<0 || right-left<280) return null;
+
+        // Disabled button: pale fill at both ends, darker neutral label,
+        // surrounding space lighter still. A green send button is not idle.
+        int footer=bottom-22;
+        foreach(int dx in new[]{17,57})
+        {
+            int fill=Tone(pixel(right-dx,footer));
+            if (fill is <225 or >243 || Tone(pixel(right-dx,footer-20))-fill<6) return null;
+        }
+        int label=0;
+        for(int y=footer-8;y<=footer+8;y++)
+        for(int x=right-51;x<right-22;x++)
+        {
+            int t=Tone(pixel(x,y));
+            if (t<140 || t>244) return null;
+            if (t<220) label++;
+        }
+        if (label is <28 or >260) return null;
+
+        // Require a single, muted placeholder-sized line and otherwise blank
+        // text area. Do not read any characters or persist any pixel samples.
+        int ink=0,x0=w,y0=h,x1=0,y1=0;
+        for (int y=top+6;y<bottom-45;y++)
+        for (int x=left+7;x<right-7;x++)
+        {
+            int t=Tone(pixel(x,y));
+            if (t>=241) continue;
+            if (t<187 || x<left+10 || x>left+165 || y<top+8 || y>top+40) return null;
+            if (t>=235) continue;
+            ink++;
+            x0=Math.Min(x0,x); y0=Math.Min(y0,y); x1=Math.Max(x1,x); y1=Math.Max(y1,y);
+        }
+        if (ink is <180 or >1900 || x1-x0 is <110 or >150 || y1-y0 is <11 or >21) return null;
+        return new Point((left+right)/2,(top+bottom-45)/2);
+    }
+}

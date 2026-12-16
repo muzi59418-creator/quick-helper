@@ -61,7 +61,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     readonly Func<bool>? enableArrowHandoff;
     readonly Func<IntPtr,bool,TargetWindow?>? boundCandidate;
     internal sealed record ComposerPress(TargetWindow Owner,DesktopLink.Rect Rect,byte[] Title,long At,nint ForegroundEditor=0,
-        bool WideCaret=false,Point? EditorPointer=null,bool ReturnFromOwnPanel=false,bool PassiveArrowCaret=false)
+        bool WideCaret=false,Point? EditorPointer=null,bool ReturnFromOwnPanel=false,bool PassiveArrowCaret=false,
+        bool ExplicitForegroundPair=false)
     {
         internal bool MayReturnFromOwnPanel => ForegroundEditor==0 ||
             ReturnFromOwnPanel && WideCaret && (EditorPointer!=null || PassiveArrowCaret);
@@ -766,9 +767,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     {
         var now=Environment.TickCount64;
         var foreground=DesktopLink.GetForegroundWindow();
-        var physical=autoPending ?? awaitingCaret;
-        if (activating!=null || returnGap.Active || mixedWatch!=null ||
-            physical!=null && wideArrowOwner==null)
+        var physical=autoPending ?? awaitingCaret ?? confirmedPhysicalCaret;
+        if (activating!=null || returnGap.Active || mixedWatch!=null || returningForCaret!=null)
         {
             if(wideArrowOwner!=null) WeChatArrowTrace.Mark(ArrowStage.ArmWidePendingConflict);
             DraftTrace.Mark(DraftEvent.ForegroundPairPendingWork);
@@ -815,9 +815,9 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             if(wideArrowOwner!=null) WeChatArrowTrace.Mark(ArrowStage.ArmWideNativeOwner);
             DraftTrace.Mark(DraftEvent.ForegroundPairEditorEvidenceDenied); Disarm(); return false;
         }
-        var pointer=wideArrowOwner==null ? null : physical?.ArrowPointerFor(candidate,box,header.Title,editor,now);
+        var pointer=physical?.ArrowPointerFor(candidate,box,header.Title,editor,now);
         awaitingCaret=new(candidate,box,header.Title,now,editor,
-            WideCaret:wideArrowOwner!=null,EditorPointer:pointer);
+            WideCaret:true,EditorPointer:pointer,ExplicitForegroundPair:true);
         if(pointer!=null) WeChatArrowTrace.Mark(ArrowStage.ArmWideCurrentPhysicalPress);
         if (wideArrowOwner!=null) WeChatArrowTrace.Mark(ArrowStage.ArmWideCaretPending);
         GestureBlock=null;
@@ -1067,10 +1067,18 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             else
             {
                 if(arrow!=null) WeChatArrowTrace.Mark(ArrowStage.FillAwaitingForegroundCaret);
+                // This runs only for a completed row gesture or arrow, never a
+                // single row press, passive timer sample, or parked witness.
+                bool mayFocus=click.ExplicitForegroundPair && previous==null;
                 while (SamePending() && Current())
                 {
                     ObserveAwaitingCaret(click);
                     if (awaitingCaret==null) break;
+                    if (mayFocus && !DesktopLink.KeyDown(1))
+                    {
+                        mayFocus=false;
+                        if (TryFocusIdleComposer(click,SamePending)) continue;
+                    }
                     await Task.Delay(25);
                 }
             }
@@ -1214,10 +1222,10 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     {
         if (enterprise) return target!=null && IsWeComEditor(target.Handle,target.ProcessId);
         var hint=ConfirmedPhysicalPointer();
-        if (nativeArrowWork!=null || hint!=null)
+        if (nativeArrowWork!=null || hint!=null || foregroundCaretOnly)
         {
             if (MixedContinuationCaret(EditorOwner(),ordinaryArrow:true,nearPress:hint)) return true;
-            if (nativeArrowWork!=null) return false;
+            if (nativeArrowWork!=null || foregroundCaretOnly) return false;
         }
         return Capture(305,590+composerOffset,44,44,b=>{
             for(int x=0;x<b.Width;x++) { int run=0; for(int y=0;y<b.Height;y++)

@@ -689,7 +689,7 @@ public partial class MainWindow : Window
         store.Data.Settings.DoubleClickAction == "fill" && row.Parts.Count == 1 &&
         WeChatAttachmentTrial.FixtureHash(row.Parts[0]) != null ? row.Parts[0] : null;
 
-    const string RetryNotice=WeChatDraftQa.RetryHint + "，未填入、未发送。\n请在输入框按住约 0.3 秒，松开后再双击话术。";
+    const string RetryNotice=WeChatDraftQa.RetryHint + "，未填入、未发送。\n请检查当前聊天是否可编辑，再双击话术。";
     internal void FreshComposerObserved(TargetWindow owner)
     {
         // Update only this still-visible failure. Never extend its lifetime,

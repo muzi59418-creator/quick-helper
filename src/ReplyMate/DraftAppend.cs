@@ -560,13 +560,28 @@ internal sealed partial class WeChatDraftQa
         return QaDoubleClickAllowed();
     }
 
-    public bool QaFirstClickAllowed() =>
-        QaDoubleClickAllowed() || tailPress==null && previewTextOnly && StartForegroundPair();
+    public bool QaFirstClickAllowed()
+    {
+        // Only the first press of a new gesture may adopt a new conversation.
+        // Weixin can reuse both HWNDs when changing chats. A prior append must
+        // prove its original tail; stale focus/press evidence is not a veto.
+        if (!previewTextOnly || DesktopLink.GetForegroundWindow()==sidebar)
+            return QaDoubleClickAllowed();
+        if (append!=null && QaDoubleClickAllowed()) return true;
+        return StartForegroundPair();
+    }
 
     public bool QaDoubleClickAllowed()
     {
         if (tailPress!=null) { GestureBlock=RetryHint; return false; }
-        if (append is not {} item) return OriginalGesture();
+        if (append is not {} item)
+        {
+            if (!OriginalGesture()) return false;
+            if (!previewTextOnly || !Current() || SameHeader()) return true;
+            Disarm();
+            GestureBlock="操作期间微信会话已切换，请重新选择话术";
+            return false;
+        }
         var active=DesktopLink.GetForegroundWindow();
         if (item.Ready && item.PanelCurrent(active==sidebar) && InputUnchanged(true) && AppendCurrent(item) && ReferenceEquals(boundCandidate?.Invoke(active,false),target) &&
             (active==target!.Handle && StillEditor(item) ||
