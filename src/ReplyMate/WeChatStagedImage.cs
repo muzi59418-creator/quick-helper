@@ -18,16 +18,19 @@ internal sealed partial class WeChatDraftQa
     {
         internal bool Requested { get; set; }
         internal ImageAction Decide(nint window,int process,nint editor,DesktopLink.Rect bounds,byte[]? title,
-            byte[] source,ImageCue? current,long now)
+            byte[] source,ImageCue? current,long now,Action<ArrowStage>? diagnostic=null)
         {
             if (window!=Window || process!=Process || title==null || !Title.AsSpan().SequenceEqual(title) ||
                 !Source.AsSpan().SequenceEqual(source)) return ImageAction.Paste;
             // The previous paste is gone (e.g. manually sent). Allow a new
             // paste, but never infer that a different visible draft is ours.
             if (current is { Empty:true }) return ImageAction.Paste;
-            if (Requested || now-Created is <0 or >60_000 || editor==0 || editor!=Editor || !bounds.Equals(Bounds) ||
-                Before==null || After==null || current==null || !Before.Empty || After.Empty ||
-                !After.Same(current)) return ImageAction.Stop;
+            ImageAction Stop(ArrowStage stage) { diagnostic?.Invoke(stage); return ImageAction.Stop; }
+            if (Requested || now-Created is <0 or >300_000) return Stop(ArrowStage.ArrowImageExpired);
+            if (editor==0 || editor!=Editor || !bounds.Equals(Bounds)) return Stop(ArrowStage.ArrowImageEditorChanged);
+            if (Before==null || !Before.Empty) return Stop(ArrowStage.ArrowImageNoBlankBefore);
+            if (After==null || After.Empty) return Stop(ArrowStage.ArrowImageNoCardAfter);
+            if (current==null || !After.Same(current)) return Stop(ArrowStage.ArrowImageHashChanged);
             return ImageAction.UseExisting;
         }
     }
@@ -42,7 +45,17 @@ internal sealed partial class WeChatDraftQa
             // disappear as they would with the coarser change-only ink cue.
             static bool Green(int p)=> (byte)(p>>16)<=55 && (byte)(p>>8) is >=140 and <=220 &&
                 (byte)p is >=52 and <=150 && (byte)(p>>8)-(byte)p>=50;
-            static bool Paper(int p)=> Math.Min((byte)(p>>16),Math.Min((byte)(p>>8),(byte)p))>=221;
+            static bool Paper(int p)
+            {
+                int r=(byte)(p>>16),g=(byte)(p>>8),b=(byte)p;
+                int lo=Math.Min(r,Math.Min(g,b)),hi=Math.Max(r,Math.Max(g,b));
+                return lo>=235 && hi-lo<=12;
+            }
+            // Screen capture's alpha is not compositor content. A neutral
+            // white/light-gray paper or a focus-related wash on that paper
+            // is not draft ink; preserve all darker or chromatic RGB exactly.
+            for (int i=0;i<pixels.Length;++i)
+                pixels[i]=Paper(pixels[i]) ? 0xffffff : pixels[i]&0xffffff;
             for (int x=3;x<width-3;++x)
             {
                 int run=0;
@@ -58,15 +71,25 @@ internal sealed partial class WeChatDraftQa
                     run=0;
                 }
             }
-            bool empty=Array.TrueForAll(pixels,p=>p==pixels[0] && Paper(p));
+            bool empty=Array.TrueForAll(pixels,p=>p==0xffffff);
             return new(SHA256.HashData(MemoryMarshal.AsBytes(pixels.AsSpan())),empty);
         }
     }
 
+    internal static Rectangle ImageReceiptArea(int width,int height,int composerY)
+    {
+        // The measured 792 x 944 Weixin window has a 7 px resize frame.
+        // x=305 in the broader caret witness includes the left sidebar
+        // divider, whose color varies when the borrowed focus returns.
+        // The first actual content is at x~332 in this verified profile.
+        // Keep the original left bound in all other window profiles.
+        int left=width is >=791 and <=793 && height is >=943 and <=945 ? 320 : 305;
+        return new Rectangle(left,composerY,width-left-24,Math.Min(176,height-composerY-65));
+    }
+
     ImageCue? CurrentImage()
     {
-        int y=590+composerOffset;
-        var area=new Rectangle(305,y,rect.Width-329,Math.Min(176,rect.Height-y-65));
+        var area=ImageReceiptArea(rect.Width,rect.Height,590+composerOffset);
         if (area.Width<250 || area.Width>WeChatMixedCaret.MaxBand+10 || area.Height<64 || !OwnPane(area)) return null;
         return Capture<ImageCue?>(area.X,area.Y,area.Width,area.Height,image=>{
             var pixels=new int[image.Width*image.Height];

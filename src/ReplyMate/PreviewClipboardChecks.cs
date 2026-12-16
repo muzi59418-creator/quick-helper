@@ -286,15 +286,23 @@ internal static class PreviewClipboardChecks
         });
         test("微信左箭头：只有同一输入框的同一已填图片能复用；不能重复粘贴或重发",()=>{
             var bounds=new DesktopLink.Rect {Left=10,Right=819,Top=77,Bottom=999};
-            WeChatDraftQa.ImageCue Snapshot(bool image,bool blink=false,int color=0x123456)
+            var area=WeChatDraftQa.ImageReceiptArea(792,944,699);
+            Check(area.Left==320 && area.Left<332 && area.Right>531 && area.Top<707 && area.Bottom>790);
+            Check(WeChatDraftQa.ImageReceiptArea(806,836,590).Left==305);
+            WeChatDraftQa.ImageCue Snapshot(bool image,bool blink=false,int color=0x123456,bool wash=false,bool edited=false)
             {
-                var pixels=new int[100*80]; Array.Fill(pixels,0xffffff);
-                if(image) for(int y=10;y<65;y++) Array.Fill(pixels,color,y*100+10,50);
-                if(blink) for(int y=10;y<65;y++) pixels[y*100+62]=0x07c160;
-                return WeChatDraftQa.ImageCue.FromPixels(pixels,100,80);
+                int stride=area.Width;
+                var pixels=new int[stride*area.Height];
+                Array.Fill(pixels,unchecked((int)(wash ? 0xfff1f2f3 : 0x00ffffff)));
+                // Measured: left/right 332..531, top/bottom 707..790 in native window.
+                if(image) for(int y=8;y<92;y++) Array.Fill(pixels,color,y*stride+12,200);
+                if(blink) for(int y=6;y<92;y++) pixels[y*stride+214]=0x07c160;
+                if(edited) for(int y=94;y<108;y++) pixels[y*stride+12]=0x181818;
+                return WeChatDraftQa.ImageCue.FromPixels(pixels,stride,area.Height);
             }
-            var before=Snapshot(false,true); var after=Snapshot(true);
-            Check(before.Empty && !after.Empty && after.Same(Snapshot(true,true)));
+            var before=Snapshot(false,true,wash:true); var after=Snapshot(true);
+            Check(before.Empty && !after.Empty && after.Same(Snapshot(true,true,wash:true)) &&
+                !after.Same(Snapshot(true,edited:true)) && !Snapshot(false,edited:true).Empty);
             var receipt=new WeChatDraftQa.StagedImage(7,11,13,bounds,[1],[2],before,after,1000);
             WeChatDraftQa.ImageAction Decide(WeChatDraftQa.ImageCue? current,int editor=13,byte source=2,byte title=1,long now=1010)=>
                 receipt.Decide(7,11,editor,bounds,[title],[source],current,now);
@@ -302,7 +310,7 @@ internal static class PreviewClipboardChecks
             Check(Decide(before)==WeChatDraftQa.ImageAction.Paste && Decide(after,source:3)==WeChatDraftQa.ImageAction.Paste &&
                 Decide(after,title:3)==WeChatDraftQa.ImageAction.Paste);
             Check(Decide(null)==WeChatDraftQa.ImageAction.Stop && Decide(after,editor:14)==WeChatDraftQa.ImageAction.Stop &&
-                Decide(after,now:62000)==WeChatDraftQa.ImageAction.Stop &&
+                Decide(after,now:302000)==WeChatDraftQa.ImageAction.Stop &&
                 Decide(Snapshot(true,false,0x123457))==WeChatDraftQa.ImageAction.Stop);
             receipt.Requested=true;
             Check(Decide(after)==WeChatDraftQa.ImageAction.Stop && Decide(before)==WeChatDraftQa.ImageAction.Paste);

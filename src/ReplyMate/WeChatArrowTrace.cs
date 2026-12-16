@@ -35,6 +35,7 @@ internal enum ArrowStage
     ArrowGestureChanged, ArrowBindingChanged, ArrowNativeBindingLost,
     ArrowInputHeld, ArrowNativeFocusChanged, ArrowNoInputClock, ArrowInputClockChanged,
     ArrowOwnInputSettled, ArrowPointerMoved, ArrowImageReused, ArrowImageMismatch,
+    ArrowImageExpired, ArrowImageEditorChanged, ArrowImageNoBlankBefore, ArrowImageNoCardAfter, ArrowImageHashChanged,
     FillBindingChanged, FillForegroundChanged, FillNativeEditorChanged, FillHeaderChanged,
     ClipInputHeldBefore, ClipSessionLost, ClipInputHeldAfter, ClipBudgetExceeded,
     ClipReacquiredRestorableBudget, ClipReacquiredScopedBudget,

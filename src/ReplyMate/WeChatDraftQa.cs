@@ -903,7 +903,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
                 var before=CurrentImage();
                 if (arrow!=null && stagedImage is {} receipt)
                 {
-                    var action=receipt.Decide(target.Handle,target.ProcessId,editor,rect,proof,source,before,Environment.TickCount64);
+                    var action=receipt.Decide(target.Handle,target.ProcessId,editor,rect,proof,source,before,
+                        Environment.TickCount64,stage=>arrow.PacketBlock(stage.ToString()));
                     if (action==ImageAction.Stop)
                     {
                         WeChatArrowTrace.Mark(ArrowStage.ArrowImageMismatch);
