@@ -315,6 +315,31 @@ internal static class PreviewClipboardChecks
             receipt.Requested=true;
             Check(Decide(after)==WeChatDraftQa.ImageAction.Stop && Decide(before)==WeChatDraftQa.ImageAction.Paste);
         });
+        test("微信图片草稿：识别任意普通尺寸输入区旁的通长分隔线，不把文字或图片边缘当分隔线",()=>{
+            const int stride=400,height=170;
+            int[] Sample(int width,bool image=false,bool changedDivider=false,bool fakeDivider=false)
+            {
+                var pixels=new int[stride*height]; Array.Fill(pixels,0xf7f7f7);
+                for(int y=0;y<height;y++)
+                {
+                    Array.Fill(pixels,changedDivider?0xf0f0f0:0xcdd0d1,y*stride,width);
+                    if(!fakeDivider || y is >5 and <height-5)
+                        pixels[y*stride+width]=changedDivider?0xf0f0f0:0xd6d6d6;
+                    if(image && y is >=7 and <90) Array.Fill(pixels,0x1f5c4e,y*stride+width+10,150);
+                }
+                return pixels;
+            }
+            foreach(int left in new[]{3,9,17})
+            {
+                var before=WeChatDraftQa.ImageCue.FromPixels(Sample(left),stride,height);
+                Check(before.Empty && before.Divider==left+1);
+                var after=WeChatDraftQa.ImageCue.FromPixels(Sample(left,image:true),stride,height,before.Divider);
+                var current=WeChatDraftQa.ImageCue.FromPixels(Sample(left,image:true,changedDivider:true),stride,height,before.Divider);
+                Check(!after.Empty && after.Same(current));
+            }
+            var falseEdge=WeChatDraftQa.ImageCue.FromPixels(Sample(0,fakeDivider:true),stride,height);
+            Check(!falseEdge.Empty && falseEdge.Divider==0);
+        });
         static Fake WeChatMenuCopy()
         {
             var f=new Fake(false);

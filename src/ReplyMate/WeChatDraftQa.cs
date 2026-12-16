@@ -906,7 +906,12 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
                         arrow?.MediaObserver);
                 if (!ThisEditor() || proof==null) return "会话或焦点变化，未填入";
                 var source=SHA256.HashData(png);
-                var before=CurrentImage();
+                // Apply the stored pane mask only to the same native
+                // editor, geometry and header, never another tab or app.
+                var matching=stagedImage is {} prior && prior.Window==target.Handle && prior.Process==target.ProcessId &&
+                    prior.Editor==editor && prior.Bounds.Equals(rect) && CryptographicOperations.FixedTimeEquals(prior.Title,proof)
+                    ? prior : null;
+                var before=CurrentImage(matching?.Before?.Divider);
                 if (arrow!=null && stagedImage is {} receipt)
                 {
                     var action=receipt.Decide(target.Handle,target.ProcessId,editor,rect,proof,source,before,
@@ -923,7 +928,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
                     arrow?.MediaObserver);
                 if (result==null && ThisEditor())
                 {
-                    stagedImage=new(target.Handle,target.ProcessId,editor,rect,proof,source,before,CurrentImage(),Environment.TickCount64);
+                    stagedImage=new(target.Handle,target.ProcessId,editor,rect,proof,source,before,
+                        CurrentImage(before?.Divider),Environment.TickCount64);
                     arrow?.TrackImage(stagedImage);
                 }
                 return result;

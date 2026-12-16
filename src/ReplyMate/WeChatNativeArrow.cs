@@ -221,7 +221,7 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
         internal bool UseExisting(StagedImage receipt)
         {
             if (before==null || receipt.After==null || NativeGuard()!=null ||
-                !receipt.After.Same(client.CurrentImage())) return false;
+                !receipt.After.Same(client.CurrentImage(receipt.Before?.Divider))) return false;
             image=receipt;
             reuseImage=true;
             WeChatArrowTrace.Mark(ArrowStage.ArrowImageReused);
@@ -354,7 +354,7 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
                 return;
             }
             bool SameCompose()=>Unchanged() && ordinaryGuard() &&
-                (!reuseImage || image!.After!.Same(client.CurrentImage())) && Unchanged();
+                (!reuseImage || image!.After!.Same(client.CurrentImage(image.Before?.Divider))) && Unchanged();
             operation ??= new WeChatArrowTrial.Pending(SameCompose,
                 ()=>DesktopLink.RequestWeChatSend(owner,shortcut,SameCompose));
             operation.PrefillAccepted();

@@ -35,10 +35,10 @@ internal sealed partial class WeChatDraftQa
         }
     }
 
-    internal sealed record ImageCue(byte[] Hash,bool Empty)
+    internal sealed record ImageCue(byte[] Hash,bool Empty,int Divider)
     {
         internal bool Same(ImageCue? other)=>other!=null && CryptographicOperations.FixedTimeEquals(Hash,other.Hash);
-        internal static ImageCue FromPixels(int[] pixels,int width,int height)
+        internal static ImageCue FromPixels(int[] pixels,int width,int height,int? divider=null)
         {
             // Normalize just a thin blinking insertion bar against its paper
             // on the right. Image color changes (including greens) must not
@@ -54,8 +54,13 @@ internal sealed partial class WeChatDraftQa
             // Screen capture's alpha is not compositor content. A neutral
             // white/light-gray paper or a focus-related wash on that paper
             // is not draft ink; preserve all darker or chromatic RGB exactly.
-            for (int i=0;i<pixels.Length;++i)
-                pixels[i]=Paper(pixels[i]) ? 0xffffff : pixels[i]&0xffffff;
+            var left=divider ?? FindDivider(pixels,width,height);
+            for (int y=0;y<height;++y)
+                for(int x=0;x<width;++x)
+                {
+                    int i=y*width+x;
+                    pixels[i]=x<left || Paper(pixels[i]) ? 0xffffff : pixels[i]&0xffffff;
+                }
             for (int x=3;x<width-3;++x)
             {
                 int run=0;
@@ -72,7 +77,37 @@ internal sealed partial class WeChatDraftQa
                 }
             }
             bool empty=Array.TrueForAll(pixels,p=>p==0xffffff);
-            return new(SHA256.HashData(MemoryMarshal.AsBytes(pixels.AsSpan())),empty);
+            return new(SHA256.HashData(MemoryMarshal.AsBytes(pixels.AsSpan())),empty,left);
+        }
+
+        // Find a neutral vertical pane separator continuing from the very top
+        // to the very bottom. Its right is a continuous clear paper strip.
+        // Never choose a content edge, glyph, or single sampled row. Keep the
+        // divider measured from the before-frame for all later comparisons.
+        static int FindDivider(int[] pixels,int width,int height)
+        {
+            static int Neutral(int pixel)
+            {
+                int r=(byte)(pixel>>16),g=(byte)(pixel>>8),b=(byte)pixel;
+                int lo=Math.Min(r,Math.Min(g,b)),hi=Math.Max(r,Math.Max(g,b));
+                return hi-lo<=12 ? lo : -1;
+            }
+            for (int x=Math.Min(width-5,22);x>=0;x--)
+            {
+                int first=Neutral(pixels[x]);
+                if (first is <192 or >234) continue;
+                int matches=0;
+                for (int y=0;y<height;++y)
+                {
+                    int i=y*width+x;
+                    int edge=Neutral(pixels[i]), inner=Neutral(pixels[i+1]);
+                    if (Math.Abs(edge-first)<=5 && inner>=235 && inner-edge>=8 &&
+                        Neutral(pixels[i+2])>=235 && Neutral(pixels[i+3])>=235)
+                        matches++;
+                }
+                if (matches*100>=height*97) return x+1;
+            }
+            return 0;
         }
     }
 
@@ -87,7 +122,7 @@ internal sealed partial class WeChatDraftQa
         return new Rectangle(left,composerY,width-left-24,Math.Min(176,height-composerY-65));
     }
 
-    ImageCue? CurrentImage()
+    ImageCue? CurrentImage(int? divider=null)
     {
         var area=ImageReceiptArea(rect.Width,rect.Height,590+composerOffset);
         if (area.Width<250 || area.Width>WeChatMixedCaret.MaxBand+10 || area.Height<64 || !OwnPane(area)) return null;
@@ -102,7 +137,7 @@ internal sealed partial class WeChatDraftQa
                     Marshal.Copy(map.Scan0,pixels,0,pixels.Length);
                 }
                 finally { image.UnlockBits(map); }
-                return ImageCue.FromPixels(pixels,image.Width,image.Height);
+                return ImageCue.FromPixels(pixels,image.Width,image.Height,divider);
             }
             finally { Array.Clear(pixels); }
         },null);
