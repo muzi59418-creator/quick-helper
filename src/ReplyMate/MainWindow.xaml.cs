@@ -729,6 +729,7 @@ public partial class MainWindow : Window
         {
             DraftTrace.Mark(row.IsNestedInList ? DraftEvent.FirstNested : DraftEvent.FirstDirect);
             firstDraftReady=listDraft.QaFirstClickAllowed();
+            DraftTrace.Mark(firstDraftReady ? DraftEvent.ForegroundPairFirstReady : DraftEvent.ForegroundPairFirstDenied);
             WeChatArrowTrace.Mark(firstDraftReady ? ArrowStage.DoubleClickFirstReady : ArrowStage.DoubleClickFirstBlocked);
             firstDraftEpoch=listDraft.GestureEpoch;
             if (firstDraftReady) listDraft.RowPress(row.Id,e.Timestamp);
@@ -742,6 +743,7 @@ public partial class MainWindow : Window
         // reason nor authorize the second press under different evidence.
         DraftTrace.Mark(DraftEvent.Second);
         var currentReady=listDraft.QaSecondClickAllowed(row.Id,e.Timestamp);
+        DraftTrace.Mark(currentReady ? DraftEvent.ForegroundPairSecondReady : DraftEvent.ForegroundPairSecondDenied);
         if (!firstDraftReady || !currentReady || firstDraftEpoch!=listDraft.GestureEpoch)
         {
             WeChatArrowTrace.Mark(ArrowStage.DoubleClickSecondBlocked);
@@ -1100,8 +1102,10 @@ public partial class MainWindow : Window
         if (msg == 0x0021 && listDraft is {} draftGuard &&
             (portableWechatText || QaTextButton.IsVisible || ConfirmTrialChat.IsVisible) && WeChatDraftQa.GetCursorPos(out var listCursor))
         {
+            DraftTrace.Mark(DraftEvent.ForegroundPairMouseActivate);
             bool protectedBinding=draftGuard.ProtectMouseActivation();
-            if (!protectedBinding && !draftGuard.PreserveForegroundForDraftPair()) return IntPtr.Zero;
+            if (!protectedBinding && !draftGuard.PreserveForegroundForDraftPair())
+            { DraftTrace.Mark(DraftEvent.ForegroundPairMouseActivateRefused); return IntPtr.Zero; }
             var local = QaTextButton.IsVisible ? QaTextButton.PointFromScreen(new System.Windows.Point(listCursor.X,listCursor.Y)) : default;
             bool qaButton = QaTextButton.IsVisible && local.X >= 0 && local.Y >= 0 && local.X < QaTextButton.ActualWidth && local.Y < QaTextButton.ActualHeight;
             var screen = new System.Windows.Point(listCursor.X,listCursor.Y);
@@ -1113,7 +1117,7 @@ public partial class MainWindow : Window
             if (item?.Content is Entry row && IsEntryFillZone(hit) &&
                 (GuardedRowText(row)!=null || TrialAttachment(row)!=null || SupportsMixedGesture(row)) ||
                 protectedBinding && (qaButton || item?.Content is SpeechGroupHeader || ProtectCategoryHit(screen)))
-            { DraftTrace.Mark(DraftEvent.Protected); handled = true; return (IntPtr)3; }
+            { DraftTrace.Mark(DraftEvent.ForegroundPairMouseActivationRow); handled = true; return (IntPtr)3; }
             DraftTrace.Mark(DraftEvent.UnprotectedHit);
         }
         if (msg == 0x0312 && weChatQa != null && wParam.ToInt32() == WeChatDraftQa.ArmKeyId)

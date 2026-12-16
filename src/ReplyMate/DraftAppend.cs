@@ -566,7 +566,10 @@ internal sealed partial class WeChatDraftQa
         // Weixin can reuse both HWNDs when changing chats. A prior append must
         // prove its original tail; stale focus/press evidence is not a veto.
         if (!previewTextOnly || DesktopLink.GetForegroundWindow()==sidebar)
+        {
+            if(previewTextOnly) DraftTrace.Mark(DraftEvent.ForegroundPairFirstAtOwnPanel);
             return QaDoubleClickAllowed();
+        }
         if (append!=null && QaDoubleClickAllowed()) return true;
         return StartForegroundPair();
     }

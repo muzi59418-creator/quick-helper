@@ -24,8 +24,10 @@ internal sealed partial class WeChatDraftQa
             EditorOwner()==press.ForegroundEditor && OwnPane(title) && OwnPane(area) && SameHeader() &&
             Current() && EditorOwner()==press.ForegroundEditor && samePending();
         System.Drawing.Point? Locate()=>Capture(area.Left,area.Top,area.Width,area.Height,WeChatIdleComposer.Locate,null);
-        if (area.IsEmpty || !CurrentOwner() || Locate() is not {} first || !CurrentOwner() ||
-            Locate()!=first) return false;
+        if (area.IsEmpty || !CurrentOwner())
+        { DraftTrace.Mark(DraftEvent.ForegroundPairIdleOwnerLost); return false; }
+        if (Locate() is not {} first || !CurrentOwner() || Locate()!=first)
+        { DraftTrace.Mark(DraftEvent.ForegroundPairIdleUnknown); return false; }
 
         var point=new Point{X=origin.X+area.Left+first.X,Y=origin.Y+area.Top+first.Y};
         var dest=WindowFromPoint(point);
@@ -34,18 +36,22 @@ internal sealed partial class WeChatDraftQa
             GetWindowThreadProcessId(dest,out var pid)==0 || pid!=press.Owner.ProcessId ||
             !ScreenToClient(dest,ref local) || !GetClientRect(dest,out var client) ||
             local.X<0 || local.Y<0 || local.X>=client.Width || local.Y>=client.Height ||
-            !CurrentOwner() || WindowFromPoint(point)!=dest) return false;
+            !CurrentOwner() || WindowFromPoint(point)!=dest)
+        { DraftTrace.Mark(DraftEvent.ForegroundPairIdleOwnerLost); return false; }
 
         // Target only the measured empty text field, never the desktop cursor,
         // a chat row, the send control, a saved point, or a background window.
         // Keep the release paired even if the target stalls handling the down.
         nint xy=(local.Y<<16)|local.X;
         const uint blockAbortIfHung=0x0003;
+        DraftTrace.Mark(DraftEvent.ForegroundPairIdleFocusRequested);
         var downResult=SendMessageTimeoutW(dest,0x0201,1,xy,blockAbortIfHung,80,out _);
         if (GetWindowThreadProcessId(dest,out var after)==0 || after!=pid || GetAncestor(dest,2)!=press.Owner.Handle)
             return false;
         var upResult=SendMessageTimeoutW(dest,0x0202,0,xy,blockAbortIfHung,80,out _);
-        return downResult!=0 && upResult!=0 && CurrentOwner();
+        bool possible=downResult!=0 && upResult!=0 && CurrentOwner();
+        DraftTrace.Mark(possible ? DraftEvent.ForegroundPairIdleFocusResult : DraftEvent.ForegroundPairIdleOwnerLost);
+        return possible;
     }
 
     [DllImport("user32.dll")] static extern bool ScreenToClient(nint hwnd,ref Point point);
@@ -140,8 +146,10 @@ internal static class WeChatIdleComposer
         }
         if (label is <28 or >260) return null;
 
-        // Require a single, muted placeholder-sized line and otherwise blank
-        // text area. Do not read any characters or persist any pixel samples.
+        // It may draw a muted placeholder or nothing at all. Require a
+        // completely blank canvas outside precisely the placeholder band
+        // and the independently observed disabled send control. Do not read
+        // any characters or retain pixel samples.
         int ink=0,x0=w,y0=h,x1=0,y1=0;
         for (int y=top+6;y<bottom-45;y++)
         for (int x=left+7;x<right-7;x++)
@@ -153,7 +161,7 @@ internal static class WeChatIdleComposer
             ink++;
             x0=Math.Min(x0,x); y0=Math.Min(y0,y); x1=Math.Max(x1,x); y1=Math.Max(y1,y);
         }
-        if (ink is <180 or >1900 || x1-x0 is <110 or >150 || y1-y0 is <11 or >21) return null;
+        if (ink!=0 && (ink is <180 or >1900 || x1-x0 is <110 or >150 || y1-y0 is <11 or >21)) return null;
         return new Point((left+right)/2,(top+bottom-45)/2);
     }
 }

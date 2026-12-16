@@ -48,7 +48,15 @@ internal enum DraftEvent
     BindingParkedOwnSidebar, BindingParkedDuringEditorOwner,
     BindingEditorOwnerBindingInvalid, BindingEditorOwnerSidebarUnparked, BindingEditorOwnerOtherForeground,
     BindingEditorOwnerThreadChanged, BindingEditorOwnerNoGuiInfo, BindingEditorOwnerNativeMismatch, BindingEditorOwnerReadMismatch,
-    AppendTailPressed, AppendTailDenied, AppendTailConfirmed
+    AppendTailPressed, AppendTailDenied, AppendTailConfirmed,
+    ForegroundPairFirstAtOwnPanel, ForegroundPairFirstDenied, ForegroundPairFirstReady,
+    ForegroundPairSecondDenied, ForegroundPairSecondReady, ForegroundPairAwaitingPresentation,
+    ForegroundPairClientVersion, ForegroundPairWindowScale, ForegroundPairWindowGeometry,
+    ForegroundPairWindowShift, ForegroundPairComposerOverlap, ForegroundPairNativeOwner,
+    ForegroundPairHeaderUnstable, ForegroundPairPointerRelease, ForegroundPairIdleUnknown,
+    ForegroundPairIdleOwnerLost, ForegroundPairIdleFocusRequested, ForegroundPairIdleFocusResult,
+    ForegroundPairHeaderOwned, ForegroundPairHeaderOverlap, ForegroundPairMouseActivate,
+    ForegroundPairMouseActivateRefused, ForegroundPairMouseActivationRow
 }
 
 internal static class DraftTrace
@@ -132,7 +140,8 @@ internal static class DraftTrace
                 app.Parent?.Parent is {Name:"extracted-live-qa-binding-replay" or "extracted-live-qa-media-replay" or
                     "extracted-live-qa-media-handoff-verified" or "extracted-live-qa-media-editor-provenance",
                     Parent.Name:"QuickHelper-QA23-BindingReplay"} ||
-                app.Parent?.Parent is {Name:"extracted-live-qa-exact-tail",Parent.Name:"QuickHelper-QA23-ExactTail"};
+                app.Parent?.Parent is {Name:"extracted-live-qa-exact-tail",Parent.Name:"QuickHelper-QA23-ExactTail"} ||
+                app.Parent?.Parent is {Name:"extracted-live-qa-switch",Parent.Name:"QuickHelper-QA24-Integration"};
             return eligible &&
                 VerifiedTraceData(app) is {} data && string.Equals(data.FullName,Path.GetFullPath(root),StringComparison.OrdinalIgnoreCase) &&
                 EmptyMarker(Path.Combine(data.FullName,".synthetic-ui-check"));

@@ -295,7 +295,13 @@ internal static class DraftFocusChecks
             }
             Deny(left,top,right-left+1,2,Gray(250),"没有编辑器边界");
             Deny(left,top+7,right-left,1,Gray(226),"多条边界");
-            Deny(left+10,top+10,154,28,Gray(250),"没有占位提示");
+            using (var noHint=(System.Drawing.Bitmap)bmp.Clone())
+            {
+                using (var g=System.Drawing.Graphics.FromImage(noHint))
+                using (var paper=new System.Drawing.SolidBrush(Gray(250)))
+                    g.FillRectangle(paper,left+10,top+10,154,28);
+                Check(WeChatIdleComposer.Locate(noHint)!=null,"禁用发送且空编辑区无需出现占位提示。");
+            }
             Deny(left+14,top+12,1,20,System.Drawing.Color.FromArgb(7,193,96),"已有光标");
             Deny(left+14,top+12,12,15,Gray(31),"已有文字");
             Deny(right-51,top+9,30,30,System.Drawing.Color.Pink,"已放图片");

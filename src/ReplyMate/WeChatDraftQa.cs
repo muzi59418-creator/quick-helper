@@ -787,15 +787,18 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             DraftTrace.Mark(foreground==sidebar ? DraftEvent.ForegroundPairOwnSidebar : DraftEvent.ForegroundPairOtherWindow);
             return false;
         }
-        if (!WeChatAttachmentTrial.ClientVersionMatches(candidate.ProcessId,false) ||
-            DesktopLink.GetDpiForWindow(foreground)!=96 ||
-            !DesktopLink.GetWindowRect(foreground,out var box) ||
-            ResolvePersonalComposerOffset(foreground,box,true) is not int offset ||
-            DesktopLink.GetForegroundWindow()!=foreground)
+        var failure=!WeChatAttachmentTrial.ClientVersionMatches(candidate.ProcessId,false) ? DraftEvent.ForegroundPairClientVersion :
+            DesktopLink.GetDpiForWindow(foreground)!=96 ? DraftEvent.ForegroundPairWindowScale : (DraftEvent?)null;
+        if (failure!=null)
         {
             if(wideArrowOwner!=null) WeChatArrowTrace.Mark(ArrowStage.ArmWideGeometry);
-            DraftTrace.Mark(DraftEvent.ForegroundPairGeometryDenied); return false;
+            DraftTrace.Mark(failure.Value); return false;
         }
+        if (!DesktopLink.GetWindowRect(foreground,out var box) ||
+            ResolvePersonalComposerOffset(foreground,box,true) is not int offset)
+        { DraftTrace.Mark(DraftEvent.ForegroundPairWindowGeometry); return false; }
+        if (DesktopLink.GetForegroundWindow()!=foreground)
+        { DraftTrace.Mark(DraftEvent.ForegroundPairWindowShift); return false; }
         // Consecutive chats reuse the same top-level Weixin HWND and even
         // the same native editor. Anchor this explicit click to the visible
         // header now; no earlier pending ticket may veto or retarget it.
@@ -809,15 +812,18 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         }
         target=candidate; proof=header.Title; verifiedAt=now;
         var editor=EditorOwner();
-        if (editor==0 || !OwnPane(StartingCaretPane()) || EditorOwner()!=editor ||
-            !AutoClickIsFresh(now,Environment.TickCount64) || !SameHeader() || !Current())
+        failure=editor==0 || EditorOwner()!=editor ? DraftEvent.ForegroundPairNativeOwner :
+            !OwnPane(StartingCaretPane()) ? DraftEvent.ForegroundPairComposerOverlap :
+            !AutoClickIsFresh(now,Environment.TickCount64) || !SameHeader() || !Current() ? DraftEvent.ForegroundPairHeaderUnstable : null;
+        if (failure!=null)
         {
             if(wideArrowOwner!=null) WeChatArrowTrace.Mark(ArrowStage.ArmWideNativeOwner);
-            DraftTrace.Mark(DraftEvent.ForegroundPairEditorEvidenceDenied); Disarm(); return false;
+            DraftTrace.Mark(failure.Value); Disarm(); return false;
         }
         var pointer=physical?.ArrowPointerFor(candidate,box,header.Title,editor,now);
         awaitingCaret=new(candidate,box,header.Title,now,editor,
             WideCaret:true,EditorPointer:pointer,ExplicitForegroundPair:true);
+        DraftTrace.Mark(DraftEvent.ForegroundPairAwaitingPresentation);
         if(pointer!=null) WeChatArrowTrace.Mark(ArrowStage.ArmWideCurrentPhysicalPress);
         if (wideArrowOwner!=null) WeChatArrowTrace.Mark(ArrowStage.ArmWideCaretPending);
         GestureBlock=null;
@@ -1080,6 +1086,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
                     if (mayFocus && !DesktopLink.KeyDown(1))
                     {
                         mayFocus=false;
+                        DraftTrace.Mark(DraftEvent.ForegroundPairPointerRelease);
                         if (TryFocusIdleComposer(click,SamePending)) continue;
                     }
                     await Task.Delay(25);
