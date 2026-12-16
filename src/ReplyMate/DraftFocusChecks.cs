@@ -347,8 +347,15 @@ internal static class DraftFocusChecks
             !arrival.Allows(Chat,sidebar,Chat.Handle,area,start) &&
             !arrival.Allows(Chat,sidebar,sidebar,shifted,start) &&
             !arrival.Allows(Chat with {},sidebar,sidebar,area,start) &&
-            !arrival.Allows(Chat,sidebar,sidebar,area,start+1251),
-            "切入侧栏后，必须限定到同一个即时原窗，不能沿用旧窗口。");
+            arrival.Allows(Chat,sidebar,sidebar,area,start+4000) &&
+            !arrival.Allows(Chat,sidebar,sidebar,area,start-1),
+            "停留在同一次侧栏前台阶段后仍可验证当前输入框，但不能沿用旧窗口。");
+        Check(WeChatDraftQa.PanelArrival.FromBound(Chat.Handle,Chat.Handle,0,-1,start) &&
+            WeChatDraftQa.PanelArrival.FromBound(Chat.Handle,0,Chat.Handle,start-99,start) &&
+            !WeChatDraftQa.PanelArrival.FromBound(Chat.Handle,0,Chat.Handle,start-101,start) &&
+            !WeChatDraftQa.PanelArrival.FromBound(Chat.Handle,0,sidebar,start-1,start) &&
+            !WeChatDraftQa.PanelArrival.FromBound(Chat.Handle,sidebar,Chat.Handle,start-1,start),
+            "缺少原窗口消息只能使用刚刚确证的前台窗口，不能覆盖另一个窗口或复用旧记录。");
         using var sample=new System.Drawing.Bitmap(WeChatDraftHeader.Width(area.Width),WeChatDraftHeader.Height);
         using (var g=System.Drawing.Graphics.FromImage(sample)) g.Clear(System.Drawing.Color.White);
         Check(WeChatDraftHeader.ReadVisibleTitle(sample)==null,"没有渲染完标题的空窗不能被确认。");
@@ -368,6 +375,21 @@ internal static class DraftFocusChecks
             click.Confirm(Chat,area,first.Title,start,true,true,true,editor:61)==null &&
             click.Confirm(Chat,area,first.Title,start,true,false,true,editor:61)==true,
             "首击只可记当前新标题；跨聊天、搜索、移窗或无实际光标不能填入。");
+
+        // Exercise the actual return controller with a new title on the
+        // same HWND; it initially presents a blank Qt editor with no caret.
+        int returns=0,readings=0;
+        long now=start+4000;
+        nint active=sidebar;
+        var current=new WeChatDraftQa.ComposerPress(Chat,area,second.Title,now,WideCaret:true,
+            ReturnFromOwnPanel:true,ExplicitForegroundPair:true,FromPanelPresentation:true);
+        var ok=current.RecheckFromSidebar(sidebar,()=>!arrival.Box.Equals(shifted) && now-start<5000,
+            ()=>active,hwnd=>{
+                Check(hwnd==Chat.Handle && active==sidebar,"仅可从自己的侧栏回到原绑定窗。");
+                active=hwnd; returns++; return true;
+            },()=>now,()=>current.Confirm(Chat,area,second.Title,now,active==Chat.Handle,false,++readings==2,editor:61),
+            ms=>{now+=ms; return Task.CompletedTask;}).GetAwaiter().GetResult();
+        Check(ok && returns==1 && readings==2,"同窗口已切新会话时，真实光标可一次获准，初始无光标不能写。");
     }
 
     internal static void LongArrowText()

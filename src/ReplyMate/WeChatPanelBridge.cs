@@ -8,13 +8,21 @@ internal sealed partial class WeChatDraftQa
 {
     // WM_ACTIVATE identifies the window that gave this exact sidebar its
     // foreground, not the conversation, cursor or permission to write.
-    // This short in-memory receipt works even before the next timer tick.
+    // This episode-scoped receipt works even before the next timer tick.
+    // It stores no title or input proof and authorizes no write. Each
+    // distinct user gesture samples the visible title afresh.
     internal sealed record PanelArrival(TargetWindow Bound,DesktopLink.Rect Box,long When)
     {
         internal bool Allows(TargetWindow? current,nint sidebar,nint foreground,DesktopLink.Rect box,long now) =>
             sidebar!=0 && Bound.Handle!=0 && Bound.Handle!=sidebar && foreground==sidebar &&
-            ReferenceEquals(current,Bound) && Box.Equals(box) &&
-            now-When is >=0 and <=ArrowComposerWitness.ReturnLifetime;
+            ReferenceEquals(current,Bound) && Box.Equals(box) && now>=When;
+
+        // Windows may report no prior HWND during activation. Only a
+        // directly preceding foreground sample can supply that missing
+        // value. A known different origin is never ignored.
+        internal static bool FromBound(nint bound,nint nativePrevious,nint lastForeground,long lastAt,long now) =>
+            bound!=0 && (nativePrevious!=0 ? nativePrevious==bound :
+                lastForeground==bound && lastAt>=0 && now-lastAt is >=0 and <=100);
     }
 
     PanelArrival? panelArrival;
@@ -22,12 +30,14 @@ internal sealed partial class WeChatDraftQa
     void RememberPanelArrival(bool active,nint source)
     {
         panelArrival=null;
-        if (!active || !previewTextOnly || source==0 || source==sidebar ||
+        long now=Environment.TickCount64;
+        if (!active || !previewTextOnly || source==sidebar ||
             boundCandidate?.Invoke(sidebar,false) is not {} bound || bound.AppName!="微信" ||
-            bound.Handle!=source || !DesktopLink.Alive(bound) || !DesktopLink.IsWindowVisible(source) ||
-            DesktopLink.GetDpiForWindow(source)!=96 || !DesktopLink.GetWindowRect(source,out var box))
+            !PanelArrival.FromBound(bound.Handle,source,lastWitnessForeground,lastWitnessForegroundAt,now) ||
+            !DesktopLink.Alive(bound) || !DesktopLink.IsWindowVisible(bound.Handle) ||
+            DesktopLink.GetDpiForWindow(bound.Handle)!=96 || !DesktopLink.GetWindowRect(bound.Handle,out var box))
             return;
-        panelArrival=new(bound,box,Environment.TickCount64);
+        panelArrival=new(bound,box,now);
         DraftTrace.Mark(DraftEvent.ForegroundPairPanelArrival);
     }
 
@@ -61,7 +71,6 @@ internal sealed partial class WeChatDraftQa
     bool AdoptLatestPanelPresentation(TargetWindow? required=null)
     {
         if (panelArrival is not {} arrival || required!=null && !ReferenceEquals(required,arrival.Bound) ||
-            awaitingCaret is {FromPanelPresentation:true} ||
             !arrival.Allows(boundCandidate?.Invoke(sidebar,false),sidebar,DesktopLink.GetForegroundWindow(),
                 arrival.Box,Environment.TickCount64) || mixedWatch!=null || returnGap.Active ||
             returningForCaret!=null || activating!=null || Interrupt() ||
@@ -71,7 +80,9 @@ internal sealed partial class WeChatDraftQa
             !arrival.Allows(boundCandidate?.Invoke(sidebar,false),sidebar,DesktopLink.GetForegroundWindow(),
                 arrival.Box,Environment.TickCount64))
         { DraftTrace.Mark(DraftEvent.ForegroundPairPanelTitleDenied); return false; }
-        panelArrival=null; // one attempt per activation, regardless of outcome
+        // Disarm the previous gesture, not the ongoing foreground episode.
+        // A row single-click or a previous timeout cannot poison the next
+        // independent double-click while this same sidebar is still active.
         RevokeArrowWitness();
         Disarm();
         enterprise=false;

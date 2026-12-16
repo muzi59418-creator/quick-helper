@@ -45,6 +45,7 @@ internal sealed partial class WeChatDraftQa
     ArrowStage? lastWitnessTrace;
     bool witnessPointerInside;
     nint lastWitnessForeground;
+    long lastWitnessForegroundAt=-1;
 
     void TraceWitness(ArrowStage stage)
     {
@@ -82,15 +83,19 @@ internal sealed partial class WeChatDraftQa
 
     void ObserveArrowWitness(nint foreground,bool pressed,long now)
     {
+        if (panelArrival is {} arrival && foreground!=sidebar && now-arrival.When>100)
+            panelArrival=null; // also catch missed native deactivate messages
         if (!previewTextOnly || nativeArrowWork!=null || mixedWatch!=null || returnGap.Active)
         {
             RevokeArrowWitness();
             lastWitnessTrace=null;
             lastWitnessForeground=0;
+            lastWitnessForegroundAt=-1;
             return;
         }
         var previousForeground=lastWitnessForeground;
         lastWitnessForeground=foreground;
+        lastWitnessForegroundAt=now;
         if (foreground==sidebar)
         {
             // Never read or refresh a background chat from the side panel.

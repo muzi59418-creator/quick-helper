@@ -80,6 +80,8 @@ internal static class DraftTrace
     {
 #if DRAFT_QA_TRACE
         if (output is not { } stream || sequence>=512) return;
+        if (reason==DraftEvent.ForegroundCaretNotArmed && lastEvent==reason) return;
+        lastEvent=reason;
         var now=Environment.TickCount64;
         if (reason==DraftEvent.ComposerDown) downAt=now;
         long Age(long stamp)=>stamp<0 || now<stamp ? -1 : now-stamp;
@@ -96,6 +98,7 @@ internal static class DraftTrace
 #if DRAFT_QA_TRACE
     static StreamWriter? output;
     static int sequence;
+    static DraftEvent? lastEvent;
     static long started,downAt=-1;
     static Task tail=Task.CompletedTask;
     internal static bool Enabled=>output!=null && sequence<512;
