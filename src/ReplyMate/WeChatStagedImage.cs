@@ -35,9 +35,104 @@ internal sealed partial class WeChatDraftQa
         }
     }
 
-    internal sealed record ImageCue(byte[] Hash,bool Empty,int Divider)
+    internal sealed record PictureMark(Rectangle Box,byte[] Tiles)
     {
-        internal bool Same(ImageCue? other)=>other!=null && CryptographicOperations.FixedTimeEquals(Hash,other.Hash);
+        internal bool Same(PictureMark? other)
+        {
+            // The same card sits in the same crop. Small render-pipeline
+            // color shifts are immaterial; a moved/resized card isn't.
+            if (other==null || Box!=other.Box || Tiles.Length!=other.Tiles.Length) return false;
+            for(int i=0;i<Tiles.Length;++i) if(Math.Abs(Tiles[i]-other.Tiles[i])>3) return false;
+            return true;
+        }
+
+        static int R(int p)=>(byte)(p>>16);
+        static int G(int p)=>(byte)(p>>8);
+        static int B(int p)=>(byte)p;
+        static bool Ink(int p)
+        {
+            int lo=Math.Min(R(p),Math.Min(G(p),B(p))),hi=Math.Max(R(p),Math.Max(G(p),B(p)));
+            return lo<224 || hi-lo>20;
+        }
+        static bool InsertionGreen(int p)=>R(p)<151 && G(p)>119 && G(p)-R(p)>54 && G(p)-B(p)>24;
+
+        internal static PictureMark? FromPixels(int[] pixels,int width,int height)
+        {
+            // Identify one wide cluster of ink, not any lone caret, text
+            // mark or scroll thumb. Constrain the entire remaining surface:
+            // outside the card only paper and one narrow insertion bar.
+            int inkStart=-1,left=-1,right=-1;
+            for(int x=0;x<=width;++x)
+            {
+                int count=0;
+                if(x<width) for(int y=0;y<height;++y) if(Ink(pixels[y*width+x])) count++;
+                if(count>=16)
+                {
+                    if(inkStart<0) inkStart=x;
+                    continue;
+                }
+                if(inkStart>=0 && x-inkStart>=36)
+                {
+                    if(left>=0) return null; // More than one visible card.
+                    left=inkStart; right=x;
+                }
+                inkStart=-1;
+            }
+            if(left<0) return null;
+            int top=-1,bottom=-1,occupied=0;
+            for(int y=0;y<height;++y)
+            {
+                int count=0;
+                for(int x=left;x<right;++x) if(Ink(pixels[y*width+x])) count++;
+                occupied+=count;
+                if(count>=12) { if(top<0) top=y; bottom=y+1; }
+            }
+            if(top<0 || bottom-top<28 || occupied*2<(right-left)*(bottom-top)) return null;
+            var box=Rectangle.FromLTRB(left,top,right,bottom);
+            var fringe=box;
+            fringe.Inflate(1,1); // one antialiased frame pixel, not a text line
+            int gx=-1,ex=-1,gy=height,ey=-1,green=0;
+            for(int y=0;y<height;++y)
+                for(int x=0;x<width;++x)
+                {
+                    int p=pixels[y*width+x];
+                    if(fringe.Contains(x,y) || !Ink(p)) continue;
+                    if(x<right || x>right+11 || y<top-4 || y>bottom+6 || !InsertionGreen(p)) return null;
+                    if(gx<0 || x<gx) gx=x;
+                    ex=Math.Max(ex,x); gy=Math.Min(gy,y); ey=Math.Max(ey,y); green++;
+                }
+            int greenHeight=ey-gy+1;
+            if(green!=0 && (ex-gx>2 || greenHeight<12 || green<greenHeight*0.85)) return null;
+
+            // Preserve local color and contrast, not just a single average
+            // or a color count. The summaries contain no screenshot pixels.
+            const int tile=4;
+            int rows=(box.Height-2+tile-1)/tile,cols=(box.Width-2+tile-1)/tile;
+            var signature=new byte[rows*cols*4];
+            int i=0;
+            for(int y=top+1;y<bottom-1;y+=tile)
+                for(int x=left+1;x<right-1;x+=tile)
+                {
+                    int r=0,g=0,b=0,contrast=0,n=0;
+                    for(int py=y;py<Math.Min(y+tile,bottom-1);++py)
+                        for(int px=x;px<Math.Min(x+tile,right-1);++px)
+                        {
+                            int p=pixels[py*width+px], q=pixels[py*width+px-1], s=pixels[(py-1)*width+px];
+                            r+=R(p); g+=G(p); b+=B(p); n++;
+                            contrast+=Math.Abs(R(p)-R(q))+Math.Abs(G(p)-G(q))+Math.Abs(B(p)-B(q))+
+                                Math.Abs(R(p)-R(s))+Math.Abs(G(p)-G(s))+Math.Abs(B(p)-B(s));
+                        }
+                    signature[i++]=(byte)(r/n); signature[i++]=(byte)(g/n); signature[i++]=(byte)(b/n);
+                    signature[i++]=(byte)(contrast/(6*n));
+                }
+            return new(box,signature);
+        }
+    }
+
+    internal sealed record ImageCue(byte[] Hash,bool Empty,int Divider,PictureMark? Picture)
+    {
+        internal bool Same(ImageCue? other)=>other!=null &&
+            (CryptographicOperations.FixedTimeEquals(Hash,other.Hash) || Picture?.Same(other.Picture)==true);
         internal static ImageCue FromPixels(int[] pixels,int width,int height,int? divider=null)
         {
             // Normalize just a thin blinking insertion bar against its paper
@@ -77,7 +172,8 @@ internal sealed partial class WeChatDraftQa
                 }
             }
             bool empty=Array.TrueForAll(pixels,p=>p==0xffffff);
-            return new(SHA256.HashData(MemoryMarshal.AsBytes(pixels.AsSpan())),empty,left);
+            return new(SHA256.HashData(MemoryMarshal.AsBytes(pixels.AsSpan())),empty,left,
+                empty ? null : PictureMark.FromPixels(pixels,width,height));
         }
 
         // Find a neutral vertical pane separator continuing from the very top

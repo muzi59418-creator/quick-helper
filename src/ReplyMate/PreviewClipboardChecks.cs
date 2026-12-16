@@ -311,7 +311,7 @@ internal static class PreviewClipboardChecks
                 Decide(after,title:3)==WeChatDraftQa.ImageAction.Paste);
             Check(Decide(null)==WeChatDraftQa.ImageAction.Stop && Decide(after,editor:14)==WeChatDraftQa.ImageAction.Stop &&
                 Decide(after,now:302000)==WeChatDraftQa.ImageAction.Stop &&
-                Decide(Snapshot(true,false,0x123457))==WeChatDraftQa.ImageAction.Stop);
+                Decide(Snapshot(true,false,0x163b70))==WeChatDraftQa.ImageAction.Stop);
             receipt.Requested=true;
             Check(Decide(after)==WeChatDraftQa.ImageAction.Stop && Decide(before)==WeChatDraftQa.ImageAction.Paste);
         });
@@ -339,6 +339,30 @@ internal static class PreviewClipboardChecks
             }
             var falseEdge=WeChatDraftQa.ImageCue.FromPixels(Sample(0,fakeDivider:true),stride,height);
             Check(!falseEdge.Empty && falseEdge.Divider==0);
+        });
+        test("微信图片草稿：内容小格解决边缘光标和渲染漂移，仍拒绝文字、第二张图片及像素大改",()=>{
+            const int stride=448,height=176;
+            WeChatDraftQa.ImageCue Frame(string kind)
+            {
+                var pixels=new int[stride*height]; Array.Fill(pixels,0xffffff);
+                int color=kind=="settled" ? 0x2e876f : 0x2e856d;
+                for(int y=8;y<92;y++) Array.Fill(pixels,color,y*stride+12,200);
+                if(kind!="before")
+                {
+                    // Sitting directly beside the thumbnail. Use a partially
+                    // antialiased green tint outside the old exact caret mask.
+                    for(int y=7;y<93;y++) pixels[y*stride+214]=0x519b75;
+                }
+                if(kind=="text") for(int y=97;y<107;y++) Array.Fill(pixels,0x181818,y*stride+13,7);
+                if(kind=="second") for(int y=100;y<148;y++) Array.Fill(pixels,0x1842a0,y*stride+12,198);
+                if(kind=="different") for(int y=16;y<24;y++) Array.Fill(pixels,0x583d56,y*stride+24,12);
+                return WeChatDraftQa.ImageCue.FromPixels(pixels,stride,height);
+            }
+            var original=Frame("before");
+            var settled=Frame("settled");
+            Check(original.Picture!=null && settled.Picture!=null && !original.Hash.SequenceEqual(settled.Hash) &&
+                original.Same(settled) && !original.Same(Frame("text")) && !original.Same(Frame("second")) &&
+                !original.Same(Frame("different")));
         });
         static Fake WeChatMenuCopy()
         {
