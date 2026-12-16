@@ -861,6 +861,11 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     internal DraftClipboardPermit? LastClipboardPermit { get; private set; }
     public bool UsedDirectInput { get; private set; }
 
+    DraftClipboardPermit? PersonalClipboardReplacement() => DraftClipboardPermit.CapturePersonalReplacement(
+        new WinDraftClipboard(sidebar),previewTextOnly && !enterprise &&
+        target?.AppName=="微信" && target.ProcessName.Equals("Weixin",StringComparison.OrdinalIgnoreCase),
+        useQaArrowClipboard,DraftClipboardConsent.PersonalReplacementToken);
+
     public System.Threading.Tasks.Task<bool> TryFill(string text, bool fromListGesture = false) =>
         previewTextOnly
             ? !foregroundCaretOnly && fromListGesture && WeChatQaSamples.CanUsePreviewText(text)
@@ -886,10 +891,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         if(mixedWatch!=null || !previewTextOnly || target?.AppName!="微信" || enterprise ||
             !WeChatAttachmentTrial.ClientVersionMatches(target.ProcessId,false))
             return Task.FromResult(false);
-        var permit=LastClipboardPermit=arrow==null
-            ? DraftClipboardPermit.Capture(new WinDraftClipboard(sidebar),DraftClipboardConsent.Token)
-            : useQaArrowClipboard ? null : DraftClipboardPermit.CaptureArrowReplacement(
-                new WinDraftClipboard(sidebar),DraftClipboardConsent.ArrowReplacementToken);
+        var permit=LastClipboardPermit=PersonalClipboardReplacement() ?? (arrow==null
+            ? DraftClipboardPermit.Capture(new WinDraftClipboard(sidebar),DraftClipboardConsent.Token) : null);
         return TryFillCore(async (safe,caret)=>
         {
             var editor=EditorOwner();

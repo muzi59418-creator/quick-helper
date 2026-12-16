@@ -252,8 +252,8 @@ internal static class PreviewClipboardChecks
 
     internal static void Run(Action<string,Action> test)
     {
-        test("微信左箭头：仅本次明确授权的图片可弃用旧剪贴板，拒绝旧许可、撤销或复制变化",()=>{
-            foreach(var mode in new[]{"off","ordinary","expired","changed","image","text","restorable"})
+        test("个人微信：填入和发送只在明确授权时弃用旧剪贴板，拒绝旧许可、撤销或复制变化",()=>{
+            foreach(var mode in new[]{"off","ordinary","expired","changed","image","text","restorable","qa","other-app","focus"})
             {
                 var f=new Fake();
                 if (mode!="restorable")
@@ -263,11 +263,12 @@ internal static class PreviewClipboardChecks
                 }
                 var original=f.Snapshot();
                 Guid? token=mode=="off" ? null : Guid.NewGuid();
-                var permit=mode=="ordinary" ? f.Permit() : DraftClipboardPermit.CaptureArrowReplacement(f,()=>token);
+                var permit=mode=="ordinary" ? f.Permit() : DraftClipboardPermit.CapturePersonalReplacement(f,mode!="other-app",mode=="qa",()=>token);
                 if(mode=="expired") token=null;
                 if(mode=="changed") f.Sequence++;
+                if(mode=="focus") f.InFocus=false;
                 string? result=mode=="text" ? f.Run(permit:permit) :
-                    PreviewClipboard.PasteMixedPart(null,[1,2,3],f,()=>true,()=>true,()=>false,()=>f.Pasted++,
+                    PreviewClipboard.PasteMixedPart(null,[1,2,3],f,()=>f.InFocus,()=>true,()=>false,()=>f.Pasted++,
                         ms=>{f.Time+=ms;return Task.CompletedTask;},()=>f.Time,permit).GetAwaiter().GetResult();
                 bool allowed=mode is "image" or "text" or "restorable";
                 Check((result==null)==allowed && f.Pasted==(allowed ? 1 : 0) && !f.Locked);

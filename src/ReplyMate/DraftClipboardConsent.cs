@@ -28,7 +28,7 @@ internal static class DraftClipboardConsent
     internal static Guid? WeChatCopyToken() => ReadToken(true);
     internal static Guid? WeChatArrowCopyToken() => ReadToken(true,explicitArrow:true);
 
-    internal static Guid? ArrowReplacementToken() => ReadToken(false,arrowReplacement:true);
+    internal static Guid? PersonalReplacementToken() => ReadToken(false,arrowReplacement:true);
 
     static Guid? ReadToken(bool allowSameWeChatSession,bool explicitArrow=false,bool arrowReplacement=false)
     {
@@ -64,7 +64,7 @@ internal sealed class DraftClipboardPermit
     readonly int weChatPid;
     readonly uint[]? sourceFormats;
     readonly DraftClipboardPermit? generic;
-    internal bool ArrowReplacement { get; private init; }
+    internal bool PersonalReplacement { get; private init; }
     internal bool Discarded { get; private set; }
     internal bool ScopedWeChat => weChatPid>0;
 
@@ -86,11 +86,13 @@ internal sealed class DraftClipboardPermit
 
     // Independently confirmed, Windows-user + installation scoped. Never
     // fall back to the double-click or observed menu-copy capability.
-    internal static DraftClipboardPermit? CaptureArrowReplacement(IDraftClipboard bus,Func<Guid?> currentToken)
+    internal static DraftClipboardPermit? CapturePersonalReplacement(IDraftClipboard bus,bool personalWeChat,
+        bool isolatedQa,Func<Guid?> currentToken)
     {
+        if (!personalWeChat || isolatedQa) return null;
         var permit=Capture(bus,currentToken);
         return permit==null ? null : new(permit.window,permit.owner,permit.sequence,permit.token,currentToken)
-            { ArrowReplacement=true };
+            { PersonalReplacement=true };
     }
 
     internal static DraftClipboardPermit? CaptureForWeChat(IDraftClipboard bus,int verifiedPid,
@@ -146,7 +148,7 @@ internal sealed class DraftClipboardPermit
     internal bool Allows(IDraftClipboard bus,uint[] formats)
     {
         if (!Current(bus)) return false;
-        if (ArrowReplacement) return formats.Length is >0 and <=16 && Current(bus);
+        if (PersonalReplacement) return formats.Length is >0 and <=16 && Current(bus);
         if (weChatPid==0)
             return formats.Contains(13u) && formats.Any(f=>f>=0xc000) &&
                 formats.All(f=>f is 1 or 7 or 13 or 16 ||

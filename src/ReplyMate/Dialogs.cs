@@ -806,8 +806,8 @@ public sealed class SettingsDialog : AppDialog
         int shortcutIndex=Array.IndexOf(arrowShortcuts,s.WeChatArrowShortcut);
         var arrowShortcut=new ComboBox { ItemsSource=new[]{"关闭（未设置）","Enter（回车）","Ctrl+Enter"},
             SelectedIndex=Math.Max(0,shortcutIndex) };
-        bool arrowReplaceBefore=personalWeChatDrafts && DraftClipboardConsent.ArrowReplacementToken()!=null;
-        var arrowReplace=new CheckBox { Content="允许微信左箭头替换无法备份的其他剪贴板内容", IsChecked=arrowReplaceBefore,
+        bool arrowReplaceBefore=personalWeChatDrafts && DraftClipboardConsent.PersonalReplacementToken()!=null;
+        var arrowReplace=new CheckBox { Content="允许个人微信话术填入和发送时替换无法备份的剪贴板内容", IsChecked=arrowReplaceBefore,
             Margin=new Thickness(4,14,4,4) };
         bool arrowCopyBefore=personalWeChatDrafts && DraftClipboardConsent.WeChatArrowCopyToken()!=null;
         var arrowCopy=new CheckBox { Content="允许微信左箭头替换已识别的微信复制内容", IsChecked=arrowCopyBefore,
@@ -817,7 +817,7 @@ public sealed class SettingsDialog : AppDialog
             Field(common,"微信左箭头发送快捷键",arrowShortcut);
             common.Children.Add(Ui.Label("和微信「设置 → 快捷键 → 发送消息」选成一样。双击只按上方所选方式操作；单击左箭头会填写并发送整个当前微信输入框，包括已有草稿和附件。"));
             common.Children.Add(arrowReplace);
-            common.Children.Add(Ui.Label("默认关闭。开启后，左箭头填入图文或多行文字时可能永久丢失其他程序复制的内容，不影响双击。"));
+            common.Children.Add(Ui.Label("默认关闭。开启后，双击填入或点左箭头发送时，可能永久丢失其他程序复制的内容。双击仍只填入，不发送。"));
             common.Children.Add(arrowCopy);
             common.Children.Add(Ui.Label("默认保护原剪贴板。此项只允许丢弃当前微信复制的特定内容，不影响双击的独立设置。"));
         }
@@ -925,8 +925,8 @@ public sealed class SettingsDialog : AppDialog
                 { replaceWeChat.IsChecked=false; ShowPage("常用设置"); return false; }
                 bool enableArrowReplacement=personalWeChatDrafts && arrowReplace.IsChecked==true;
                 if (!DraftClipboardConsent.ConfirmChange(arrowReplaceBefore,enableArrowReplacement,()=>
-                    ThemedPrompt.Confirm(this,"仅限当前 Windows 用户及此安装。点击个人微信左箭头时，允许覆盖任何来源的无法备份的剪贴板内容，包括文件副本和图片，即使发送失败也无法恢复。双击不受影响。",
-                        "允许左箭头丢弃无法备份的内容？","允许并保存")))
+                    ThemedPrompt.Confirm(this,"仅限当前 Windows 用户及此安装。个人微信双击填入或点击左箭头时，允许覆盖任何来源的无法备份的剪贴板内容，包括文件副本和图片。即使操作失败，旧内容也无法恢复。双击仍不会发送。",
+                        "允许个人微信话术丢弃无法备份的旧剪贴板？","允许并保存")))
                 { arrowReplace.IsChecked=false; ShowPage("常用设置"); return false; }
                 bool enableArrowCopy=personalWeChatDrafts && arrowCopy.IsChecked==true;
                 if (!DraftClipboardConsent.ConfirmChange(arrowCopyBefore,enableArrowCopy,()=>
