@@ -167,10 +167,45 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
     static bool ArrowInterruption()=>Interrupt() || DesktopLink.KeyDown(1) ||
         DesktopLink.KeyDown(0x5b) || DesktopLink.KeyDown(0x5c);
 
+    // GetLastInputInfo includes ordinary mouse motion and can lag our own
+    // SendInput. Accept only the exact timestamp of this dispatch, once, or
+    // the exact time and position of an actual move. No key hooks, retries
+    // or "ignore everything for N milliseconds" grace period.
+    [StructLayout(LayoutKind.Sequential)]
+    struct MotionPoint { public int X,Y; public uint Time; public nuint Extra; }
+    [DllImport("user32.dll")]
+    static extern int GetMouseMovePointsEx(uint size,ref MotionPoint point,out MotionPoint result,int count,uint resolution);
+
+    static bool IsPointerMotion(Point prior,Point current,uint tick)
+    {
+        if (prior.X==current.X && prior.Y==current.Y || tick==0) return false;
+        var query=new MotionPoint { X=current.X & 0xffff,Y=current.Y & 0xffff,Time=tick };
+        return GetMouseMovePointsEx((uint)Marshal.SizeOf<MotionPoint>(),ref query,out var move,1,1)==1 &&
+            (move.X & 0xffff)==query.X && (move.Y & 0xffff)==query.Y && move.Time==tick;
+    }
+
+    internal sealed class ArrowInputClock(uint observed,long before,(long Id,uint Tick) batch)
+    {
+        uint latest=observed;
+        uint own=batch.Id==before+1 && unchecked((int)(batch.Tick-observed))>0 ? batch.Tick : 0;
+        internal bool Accept(uint tick,Func<bool> exactMotion)
+        {
+            if (tick==latest) return true;
+            bool ours=own!=0 && own==tick;
+            if (!ours && !exactMotion()) return false;
+            WeChatArrowTrace.Mark(ours ? ArrowStage.ArrowOwnInputSettled : ArrowStage.ArrowPointerMoved);
+            own=0;
+            latest=tick;
+            return true;
+        }
+    }
+
     sealed class NativeArrowWork(WeChatDraftQa client,TargetWindow owner,WeChatSendShortcut shortcut,Func<string?> lostArrow)
     {
         IntPtr editor;
-        uint inputTick;
+        long priorBatch;
+        Point pointer;
+        ArrowInputClock? inputClock;
         bool accepted,interrupted;
         internal bool ReacquiredComposer { get; private set; }
         internal void ConfirmOwnPanelReturn()=>ReacquiredComposer=true;
@@ -180,6 +215,19 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
         WeChatArrowTrial.Pending? operation;
         readonly MediaSendProgress mediaProgress=new();
         bool mediaActive;
+        StagedImage? image;
+        bool reuseImage;
+        internal void TrackImage(StagedImage receipt)=>image=receipt;
+        internal bool UseExisting(StagedImage receipt)
+        {
+            if (before==null || receipt.After==null || NativeGuard()!=null ||
+                !receipt.After.Same(client.CurrentImage())) return false;
+            image=receipt;
+            reuseImage=true;
+            WeChatArrowTrace.Mark(ArrowStage.ArrowImageReused);
+            Accepted();
+            return !interrupted;
+        }
         internal MediaPasteObserver MediaObserver=>new(BeforeMediaPaste,AcceptedMediaPaste);
         internal WeChatArrowOutcome Outcome { get; private set; } = WeChatArrowOutcome.DraftOnly;
         internal string Diagnostic => Badge(fillBlock)+Badge(packetBlock)+Badge(cueBlock)+Badge(completionBlock);
@@ -215,6 +263,7 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
         internal void BeforeFill()
         {
             WeChatArrowTrace.Mark(ArrowStage.BeforeFill);
+            priorBatch=DesktopLink.LastPrefill.Id;
             editor=client.EditorOwner();
             if (editor==0 || !client.Current()) { CueBlock("ArrowNoNativeEditorBefore"); return; }
             before=client.ArrowCue();
@@ -233,6 +282,7 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
                 WeChatArrowTrace.Mark(ArrowStage.MediaDispatchDenied);
                 return false;
             }
+            priorBatch=DesktopLink.LastPrefill.Id;
             WeChatArrowTrace.Mark(ArrowStage.MediaDispatchReady);
             return true;
         }
@@ -261,8 +311,13 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
         {
             WeChatArrowTrace.Mark(ArrowStage.DispatchAccepted);
             accepted=true;
-            interrupted=NativeGuard()!=null || !ReadInput(out inputTick);
-            if (interrupted) CompletionBlock("ArrowNoInputClock");
+            if (NativeGuard()!=null || !ReadInput(out var tick) || !GetCursorPos(out pointer))
+            {
+                interrupted=true;
+                CompletionBlock("ArrowNoInputClock");
+                return;
+            }
+            inputClock=new(tick,priorBatch,DesktopLink.LastPrefill);
         }
         internal void Observe()
         {
@@ -279,7 +334,12 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
         bool Unchanged()
         {
             if (interrupted || NativeGuard()!=null) return false;
-            if (ReadInput(out uint tick) && tick==inputTick) return true;
+            if (inputClock!=null && ReadInput(out uint tick) && GetCursorPos(out var now) &&
+                inputClock.Accept(tick,()=>IsPointerMotion(pointer,now,tick)))
+            {
+                pointer=now;
+                return true;
+            }
             CompletionBlock("ArrowInputClockChanged");
             return false;
         }
@@ -293,7 +353,8 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
                 client.ArrowNotice="已走双击的填入流程，但未取得直发核对证据，未请求发送。请检查草稿。"+Diagnostic;
                 return;
             }
-            bool SameCompose()=>Unchanged() && ordinaryGuard() && Unchanged();
+            bool SameCompose()=>Unchanged() && ordinaryGuard() &&
+                (!reuseImage || image!.After!.Same(client.CurrentImage())) && Unchanged();
             operation ??= new WeChatArrowTrial.Pending(SameCompose,
                 ()=>DesktopLink.RequestWeChatSend(owner,shortcut,SameCompose));
             operation.PrefillAccepted();
@@ -306,7 +367,7 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
             {
                 var after=client.ArrowCue();
                 if (after!=null && !read) { read=true; WeChatArrowTrace.Mark(ArrowStage.PostCueRead); }
-                if (after!=null && !CryptographicOperations.FixedTimeEquals(before,after))
+                if (after!=null && (reuseImage || !CryptographicOperations.FixedTimeEquals(before,after)))
                 {
                     if (!changed) { changed=true; WeChatArrowTrace.Mark(ArrowStage.PostInkChanged); }
                     if (client.MixedContinuationCaret(editor,ordinaryArrow:true,nearPress:client.ConfirmedPhysicalPointer()) && SameCompose())
@@ -315,6 +376,8 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
                         // No asynchronous gap, reactivation or retry between
                         // final proof and the single native keyboard request.
                         Outcome=operation.Finish(prefillSucceeded:true,SameCompose);
+                        if (image!=null && Outcome is WeChatArrowOutcome.Requested or WeChatArrowOutcome.Uncertain)
+                            image.Requested=true;
                         if (Outcome==WeChatArrowOutcome.DraftOnly)
                             client.ArrowNotice="发送前输入框状态变化，未请求发送。草稿请在微信检查。"+Diagnostic;
                         return;

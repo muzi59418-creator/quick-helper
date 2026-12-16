@@ -16,8 +16,8 @@ internal static class DraftClipboardConsent
     internal static bool ConfirmChange(bool previous,bool requested,Func<bool> confirm)
         => previous || !requested || confirm();
 
-    internal static string ValueName(string directory,bool allowSameWeChatSession=false,bool explicitArrow=false) =>
-        (explicitArrow ? "ReplaceObservedWeChatArrowCopyV1_" : allowSameWeChatSession ? "ReplaceObservedWeChatMenuCopyV1_" : "ReplaceKnownTextV2_")+
+    internal static string ValueName(string directory,bool allowSameWeChatSession=false,bool explicitArrow=false,bool arrowReplacement=false) =>
+        (arrowReplacement ? "ReplaceOpaqueWeChatArrowV1_" : explicitArrow ? "ReplaceObservedWeChatArrowCopyV1_" : allowSameWeChatSession ? "ReplaceObservedWeChatMenuCopyV1_" : "ReplaceKnownTextV2_")+
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)).ToUpperInvariant())));
 
@@ -28,26 +28,28 @@ internal static class DraftClipboardConsent
     internal static Guid? WeChatCopyToken() => ReadToken(true);
     internal static Guid? WeChatArrowCopyToken() => ReadToken(true,explicitArrow:true);
 
-    static Guid? ReadToken(bool allowSameWeChatSession,bool explicitArrow=false)
+    internal static Guid? ArrowReplacementToken() => ReadToken(false,arrowReplacement:true);
+
+    static Guid? ReadToken(bool allowSameWeChatSession,bool explicitArrow=false,bool arrowReplacement=false)
     {
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(Key);
-            var value=key?.GetValue(ValueName(AppContext.BaseDirectory,allowSameWeChatSession,explicitArrow),null,RegistryValueOptions.DoNotExpandEnvironmentNames);
+            var value=key?.GetValue(ValueName(AppContext.BaseDirectory,allowSameWeChatSession,explicitArrow,arrowReplacement),null,RegistryValueOptions.DoNotExpandEnvironmentNames);
             return value is string s && Guid.TryParseExact(s,"N",out var token) && token!=Guid.Empty ? token : null;
         }
         catch (Exception ex) when (ex is SecurityException or IOException or UnauthorizedAccessException)
         { return null; }
     }
 
-    internal static void Save(bool enabled,bool allowSameWeChatSession=false,bool explicitArrow=false)
+    internal static void Save(bool enabled,bool allowSameWeChatSession=false,bool explicitArrow=false,bool arrowReplacement=false)
     {
-        var name = ValueName(AppContext.BaseDirectory,allowSameWeChatSession,explicitArrow);
+        var name = ValueName(AppContext.BaseDirectory,allowSameWeChatSession,explicitArrow,arrowReplacement);
         using var key = Registry.CurrentUser.CreateSubKey(Key);
         var token=enabled ? (Guid?)Guid.NewGuid() : null;
         if (token is Guid value) key.SetValue(name,value.ToString("N"),RegistryValueKind.String);
         else key.DeleteValue(name,false);
-        if (ReadToken(allowSameWeChatSession,explicitArrow)!=token) throw new IOException("未能保存剪贴板选项，请检查常用设置。");
+        if (ReadToken(allowSameWeChatSession,explicitArrow,arrowReplacement)!=token) throw new IOException("未能保存剪贴板选项，请检查常用设置。");
     }
 }
 
@@ -62,6 +64,7 @@ internal sealed class DraftClipboardPermit
     readonly int weChatPid;
     readonly uint[]? sourceFormats;
     readonly DraftClipboardPermit? generic;
+    internal bool ArrowReplacement { get; private init; }
     internal bool Discarded { get; private set; }
     internal bool ScopedWeChat => weChatPid>0;
 
@@ -79,6 +82,15 @@ internal sealed class DraftClipboardPermit
         if (bus.Window==0 || before==0 || source==0 || currentToken() is not Guid token || token==Guid.Empty ||
             bus.Sequence!=before || bus.Owner!=source) return null;
         return new(bus.Window,source,before,token,currentToken);
+    }
+
+    // Independently confirmed, Windows-user + installation scoped. Never
+    // fall back to the double-click or observed menu-copy capability.
+    internal static DraftClipboardPermit? CaptureArrowReplacement(IDraftClipboard bus,Func<Guid?> currentToken)
+    {
+        var permit=Capture(bus,currentToken);
+        return permit==null ? null : new(permit.window,permit.owner,permit.sequence,permit.token,currentToken)
+            { ArrowReplacement=true };
     }
 
     internal static DraftClipboardPermit? CaptureForWeChat(IDraftClipboard bus,int verifiedPid,
@@ -134,6 +146,7 @@ internal sealed class DraftClipboardPermit
     internal bool Allows(IDraftClipboard bus,uint[] formats)
     {
         if (!Current(bus)) return false;
+        if (ArrowReplacement) return formats.Length is >0 and <=16 && Current(bus);
         if (weChatPid==0)
             return formats.Contains(13u) && formats.Any(f=>f>=0xc000) &&
                 formats.All(f=>f is 1 or 7 or 13 or 16 ||

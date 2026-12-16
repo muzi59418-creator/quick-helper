@@ -115,6 +115,9 @@ internal sealed class OrdinaryWeChatArrowGesture(Func<WeChatSendShortcut?> confi
             : "单击填入并按微信的 Ctrl+Enter 发送当前输入框。");
     }
 
+    // A hover transition can be caused by returning focus to the IM. It
+    // cancels an incomplete press, not a release already handed to the IM.
+    internal void CancelIfPressed() { if (pending!=null) Cancel(); }
     internal void Cancel() { pending=null; revision++; }
 
     internal string? Down(object arrow,Entry? row,int clicks)

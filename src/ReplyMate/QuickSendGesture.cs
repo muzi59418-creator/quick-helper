@@ -194,7 +194,7 @@ public partial class MainWindow
     void QuickSendArrow_Leave(object sender, MouseEventArgs e)
     {
         quickSend.Cancel();
-        ordinaryArrow?.Cancel();
+        ordinaryArrow?.CancelIfPressed();
         ToolTipService.SetIsEnabled((Border)sender,true);
     }
 

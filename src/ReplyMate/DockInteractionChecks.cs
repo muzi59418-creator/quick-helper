@@ -445,6 +445,7 @@ internal static class DockInteractionChecks
     {
         public bool RefusePrefill, LoseFocus, NoCue, ThrowDuringSubmit;
         public int Staged, Submissions;
+        public Action? DuringPrefill;
         public string Draft="已有文字；";
         public bool HasExistingAttachment=true;
         public WeChatSendShortcut? Requested;
@@ -468,6 +469,7 @@ internal static class DockInteractionChecks
                 {
                     Draft+=text;
                     Staged++;
+                    DuringPrefill?.Invoke();
                     pending.PrefillAccepted();
                 }
                 return Task.FromResult(pending.Finish(!RefusePrefill,()=>!LoseFocus && !NoCue));
@@ -520,7 +522,7 @@ internal static class DockInteractionChecks
         try
         {
             foreach (var shortcut in new[]{WeChatSendShortcut.Enter,WeChatSendShortcut.CtrlEnter})
-            foreach (var variant in new[]{"success","blocked","no-cue","focus","changed-row","swapped-row","unknown","settings-off","settings-change"})
+            foreach (var variant in new[]{"success","blocked","no-cue","focus","changed-row","swapped-row","unknown","settings-off","settings-change","leave-down","leave-up"})
             {
                 var fixture=new OrdinaryArrowFixture { RefusePrefill=variant=="blocked",LoseFocus=variant=="focus",
                     NoCue=variant=="no-cue",ThrowDuringSubmit=variant=="unknown" };
@@ -549,6 +551,9 @@ internal static class DockInteractionChecks
                         "双击仍只填草稿，不能进入直发。");
                     Down(arrow);
                     Check(fixture.Staged==0 && fixture.Submissions==0,"按下不可直接动作。");
+                    void Leave()=>arrow.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,1) { RoutedEvent=Mouse.MouseLeaveEvent });
+                    if (variant=="leave-down") Leave();
+                    if (variant=="leave-up") fixture.DuringPrefill=Leave;
                     if (variant=="changed-row") entry.Parts[0].Text="在抬起前编辑了这条话术";
                     if (variant=="settings-change") store.Data.Settings.WeChatArrowShortcut=
                         shortcut==WeChatSendShortcut.Enter ? "ctrl-enter" : "enter";
@@ -556,8 +561,8 @@ internal static class DockInteractionChecks
                     Up(arrow); Up(arrow);
                     if (variant=="settings-off") Check(window.NoticeText.Text.Contains("常用设置"),
                         "未设置时应提示具体位置，不能静默尝试快捷键。");
-                    bool staged=variant is "success" or "no-cue" or "focus" or "unknown";
-                    bool attempted=variant is "success" or "unknown";
+                    bool staged=variant is "success" or "no-cue" or "focus" or "unknown" or "leave-up";
+                    bool attempted=variant is "success" or "unknown" or "leave-up";
                     Check(fixture.Staged==(staged?1:0) && fixture.Submissions==(attempted?1:0) &&
                         fixture.Requested==(attempted ? shortcut : null) && fixture.HasExistingAttachment &&
                         fixture.Draft=="已有文字；"+(staged?phrase:""),

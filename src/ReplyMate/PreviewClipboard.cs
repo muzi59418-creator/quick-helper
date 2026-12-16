@@ -237,9 +237,10 @@ internal sealed partial class PreviewClipboard : IDisposable
             bool hasDib=formats.Contains(8u) || formats.Contains(17u);
             uint pngFormat=0;
             if (textDraft && formats.Length!=0 && owner==0) return Unsupported;
-            if (textDraft && hasDib && !PermitStandaloneDib(formats,out pngFormat)) return Unsupported;
-            if (formats.Length!=0 && !formats.Contains(Unicode) && !hasDib) return Unsupported;
-            bool opaque=formats.Any(id=>!allowed.Contains(id));
+            bool cannotSnapshot=textDraft && hasDib && !PermitStandaloneDib(formats,out pngFormat) ||
+                formats.Length!=0 && !formats.Contains(Unicode) && !hasDib;
+            if (cannotSnapshot && permit?.ArrowReplacement!=true) return Unsupported;
+            bool opaque=cannotSnapshot || formats.Any(id=>!allowed.Contains(id));
             if (opaque && permit?.Allows(bus,formats)!=true) return Unsupported;
             int left = allowed.Contains(2u) ? 32 * 1024 * 1024 : MaxBytes;
             // A recoverable clipboard always gets the normal all-format
@@ -370,7 +371,10 @@ internal sealed partial class PreviewClipboard : IDisposable
             if (reacquiredCaret && recheckRestorableTextBlink)
                 WeChatArrowTrace.Mark(sameWeChatSource ? ArrowStage.ClipReacquiredScopedBudget : ArrowStage.ClipReacquiredRestorableBudget);
             bool awaitCaret=recheckBlinkWhileStaged || recheckRestorableTextBlink;
-            var pulse=permit!=null && (recheckRestorableTextBlink || sameWeChatSource) ?
+            // The independently confirmed arrow option authorizes losing the
+            // unbackable packet even on a steady insertion caret. Require a
+            // live caret at swap and paste, not an artificial blink/wait.
+            var pulse=permit!=null && !permit.ArrowReplacement && (recheckRestorableTextBlink || sameWeChatSource) ?
                 new OpaqueCaretPulse(irreversibleBudget,sameWeChatSource) : null;
 #if DRAFT_QA_TRACE
             bool? lastSample=null;
@@ -446,7 +450,7 @@ internal sealed partial class PreviewClipboard : IDisposable
             }
             bool IrreversibleFresh()=>Current() && pulse!.Ready(clock()-start,beforeSwap:true);
             bool IrreversibleDeadline()=>!interrupted() && pulse!.Ready(clock()-start,beforeSwap:true);
-            string? StageSamePacket()=>lease.Stage(before,owner,awaitCaret ? Current : Ready,permit,
+            string? StageSamePacket()=>lease.Stage(before,owner,awaitCaret && permit?.ArrowReplacement!=true ? Current : Ready,permit,
                 pulse==null ? null : IrreversibleReady,pulse==null ? null : IrreversibleFresh,
                 pulse==null ? null : IrreversibleDeadline);
             issue=StageSamePacket();

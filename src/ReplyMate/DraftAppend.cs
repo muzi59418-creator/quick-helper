@@ -599,7 +599,9 @@ internal sealed partial class WeChatDraftQa
         }
         var owner=target;
         var permit=LastClipboardPermit=!enterprise && owner?.AppName=="微信" && !WeChatQaClipboard.CanTypePreviewLine(text)
-            ? DraftClipboardPermit.CaptureForWeChat(new WinDraftClipboard(sidebar),owner.ProcessId,
+            ? (arrow!=null && !useQaArrowClipboard
+                ? DraftClipboardPermit.CaptureArrowReplacement(new WinDraftClipboard(sidebar),DraftClipboardConsent.ArrowReplacementToken)
+                : null) ?? DraftClipboardPermit.CaptureForWeChat(new WinDraftClipboard(sidebar),owner.ProcessId,
                 arrow!=null && !useQaArrowClipboard ? DraftClipboardConsent.WeChatArrowCopyToken : DraftClipboardConsent.WeChatCopyToken,
                 arrow!=null && !useQaArrowClipboard ? ()=>null : DraftClipboardConsent.Token) : null;
         var title=proof;

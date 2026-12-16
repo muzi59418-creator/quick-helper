@@ -252,6 +252,61 @@ internal static class PreviewClipboardChecks
 
     internal static void Run(Action<string,Action> test)
     {
+        test("微信左箭头：仅本次明确授权的图片可弃用旧剪贴板，拒绝旧许可、撤销或复制变化",()=>{
+            foreach(var mode in new[]{"off","ordinary","expired","changed","image","text","restorable"})
+            {
+                var f=new Fake();
+                if (mode!="restorable")
+                {
+                    f.Values.Clear(); f.Values[15]=[1,2];
+                    f.OnRead=()=>Check(f.Clears>0);
+                }
+                var original=f.Snapshot();
+                Guid? token=mode=="off" ? null : Guid.NewGuid();
+                var permit=mode=="ordinary" ? f.Permit() : DraftClipboardPermit.CaptureArrowReplacement(f,()=>token);
+                if(mode=="expired") token=null;
+                if(mode=="changed") f.Sequence++;
+                string? result=mode=="text" ? f.Run(permit:permit) :
+                    PreviewClipboard.PasteMixedPart(null,[1,2,3],f,()=>true,()=>true,()=>false,()=>f.Pasted++,
+                        ms=>{f.Time+=ms;return Task.CompletedTask;},()=>f.Time,permit).GetAwaiter().GetResult();
+                bool allowed=mode is "image" or "text" or "restorable";
+                Check((result==null)==allowed && f.Pasted==(allowed ? 1 : 0) && !f.Locked);
+                if (!allowed) Check(f.Clears==0 && f.Same(original));
+                else if (mode=="restorable") Check(f.Same(original) && permit?.Discarded==false);
+                else Check(permit?.Discarded==true);
+            }
+        });
+        test("微信左箭头：本次输入的延迟时钟和可核实的移动不打断，其他按键仍停止",()=>{
+            var first=new WeChatDraftQa.ArrowInputClock(90,1,(2,100));
+            Check(first.Accept(90,()=>false) && first.Accept(100,()=>false) && first.Accept(101,()=>true));
+            Check(!first.Accept(100,()=>false) && !first.Accept(102,()=>false));
+            Check(!new WeChatDraftQa.ArrowInputClock(90,2,(2,100)).Accept(100,()=>false));
+            Check(!new WeChatDraftQa.ArrowInputClock(101,1,(2,100)).Accept(100,()=>false));
+            Check(new WeChatDraftQa.ArrowInputClock(uint.MaxValue,2,(3,3)).Accept(3,()=>false));
+        });
+        test("微信左箭头：只有同一输入框的同一已填图片能复用；不能重复粘贴或重发",()=>{
+            var bounds=new DesktopLink.Rect {Left=10,Right=819,Top=77,Bottom=999};
+            WeChatDraftQa.ImageCue Snapshot(bool image,bool blink=false,int color=0x123456)
+            {
+                var pixels=new int[100*80]; Array.Fill(pixels,0xffffff);
+                if(image) for(int y=10;y<65;y++) Array.Fill(pixels,color,y*100+10,50);
+                if(blink) for(int y=10;y<65;y++) pixels[y*100+62]=0x07c160;
+                return WeChatDraftQa.ImageCue.FromPixels(pixels,100,80);
+            }
+            var before=Snapshot(false,true); var after=Snapshot(true);
+            Check(before.Empty && !after.Empty && after.Same(Snapshot(true,true)));
+            var receipt=new WeChatDraftQa.StagedImage(7,11,13,bounds,[1],[2],before,after,1000);
+            WeChatDraftQa.ImageAction Decide(WeChatDraftQa.ImageCue? current,int editor=13,byte source=2,byte title=1,long now=1010)=>
+                receipt.Decide(7,11,editor,bounds,[title],[source],current,now);
+            Check(Decide(Snapshot(true,true))==WeChatDraftQa.ImageAction.UseExisting);
+            Check(Decide(before)==WeChatDraftQa.ImageAction.Paste && Decide(after,source:3)==WeChatDraftQa.ImageAction.Paste &&
+                Decide(after,title:3)==WeChatDraftQa.ImageAction.Paste);
+            Check(Decide(null)==WeChatDraftQa.ImageAction.Stop && Decide(after,editor:14)==WeChatDraftQa.ImageAction.Stop &&
+                Decide(after,now:62000)==WeChatDraftQa.ImageAction.Stop &&
+                Decide(Snapshot(true,false,0x123457))==WeChatDraftQa.ImageAction.Stop);
+            receipt.Requested=true;
+            Check(Decide(after)==WeChatDraftQa.ImageAction.Stop && Decide(before)==WeChatDraftQa.ImageAction.Paste);
+        });
         static Fake WeChatMenuCopy()
         {
             var f=new Fake(false);

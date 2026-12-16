@@ -34,6 +34,7 @@ internal enum ArrowStage
     PdfProbePacketReady, PdfProbePacketAccepted, PdfProbeUnconfirmed, PdfProbeStagedOnly,
     ArrowGestureChanged, ArrowBindingChanged, ArrowNativeBindingLost,
     ArrowInputHeld, ArrowNativeFocusChanged, ArrowNoInputClock, ArrowInputClockChanged,
+    ArrowOwnInputSettled, ArrowPointerMoved, ArrowImageReused, ArrowImageMismatch,
     FillBindingChanged, FillForegroundChanged, FillNativeEditorChanged, FillHeaderChanged,
     ClipInputHeldBefore, ClipSessionLost, ClipInputHeldAfter, ClipBudgetExceeded,
     ClipReacquiredRestorableBudget, ClipReacquiredScopedBudget,

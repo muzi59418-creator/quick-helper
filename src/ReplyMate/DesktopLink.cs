@@ -62,6 +62,19 @@ public static class DesktopLink
     [StructLayout(LayoutKind.Explicit)] struct InputUnion { [FieldOffset(0)] public KeyInput key; [FieldOffset(0)] public MouseInput mouse; }
     [StructLayout(LayoutKind.Sequential)] struct KeyInput { public ushort vk, scan; public uint flags, time; public UIntPtr extra; }
     [StructLayout(LayoutKind.Sequential)] struct MouseInput { public int x, y; public uint data, flags, time; public UIntPtr extra; }
+    // SendInput may return before Windows updates LASTINPUTINFO. Give a
+    // complete prefill batch one known event time; only the dispatching
+    // thread may identify this batch, not a previous gesture's batch.
+    [ThreadStatic] static (long Id,uint Tick) lastPrefill;
+    internal static (long Id,uint Tick) LastPrefill=>lastPrefill;
+    static uint DispatchPrefill(Input[] inputs)
+    {
+        uint tick=unchecked((uint)Environment.TickCount64);
+        for (int i=0;i<inputs.Length;i++) inputs[i].union.key.time=tick;
+        uint count=SendInput((uint)inputs.Length,inputs,Marshal.SizeOf<Input>());
+        if (count==inputs.Length) lastPrefill=(lastPrefill.Id+1,tick);
+        return count;
+    }
     internal static void PasteQaText() => Keys(0x11, 0x56);
 
     internal static WeChatArrowOutcome RequestWeChatSend(TargetWindow target,WeChatSendShortcut shortcut,Func<bool> safe)
@@ -107,7 +120,7 @@ public static class DesktopLink
             key.flags |= 0x0002; // KEYEVENTF_KEYUP
             inputs[2*i+1] = new Input { type = 1, union = new InputUnion { key = key } };
         }
-        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+        return DispatchPrefill(inputs);
     }
     public static string Label(string name) => name.ToLowerInvariant() switch { "weixin" or "wechat" => "微信", "wxwork" => "企业微信", "dingtalk" => "钉钉", _ => "其他窗口" };
     public static bool Supported(string name) => Label(name) is "微信" or "企业微信" or "钉钉";
@@ -483,7 +496,9 @@ public static class DesktopLink
     static void Keys(params ushort[] keys)
     {
         var inputs = keys.Select(k => new Input { type = 1, union = new InputUnion { key = new KeyInput { vk = k } } }).Concat(keys.Reverse().Select(k => new Input { type = 1, union = new InputUnion { key = new KeyInput { vk = k, flags = 2 } } })).ToArray();
-        if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) != inputs.Length) throw new InvalidOperationException("系统未接受输入，请检查目标软件是否以管理员权限运行。");
+        var count=keys is [0x11,0x56] ? DispatchPrefill(inputs) :
+            SendInput((uint)inputs.Length,inputs,Marshal.SizeOf<Input>());
+        if (count != inputs.Length) throw new InvalidOperationException("系统未接受输入，请检查目标软件是否以管理员权限运行。");
     }
     public static bool ParseHotkey(string text, out uint modifiers, out uint key)
     {

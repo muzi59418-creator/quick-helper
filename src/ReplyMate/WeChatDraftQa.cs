@@ -878,7 +878,9 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             !WeChatAttachmentTrial.ClientVersionMatches(target.ProcessId,false))
             return Task.FromResult(false);
         var permit=LastClipboardPermit=arrow==null
-            ? DraftClipboardPermit.Capture(new WinDraftClipboard(sidebar),DraftClipboardConsent.Token) : null;
+            ? DraftClipboardPermit.Capture(new WinDraftClipboard(sidebar),DraftClipboardConsent.Token)
+            : useQaArrowClipboard ? null : DraftClipboardPermit.CaptureArrowReplacement(
+                new WinDraftClipboard(sidebar),DraftClipboardConsent.ArrowReplacementToken);
         return TryFillCore(async (safe,caret)=>
         {
             var editor=EditorOwner();
@@ -893,8 +895,31 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             try
             {
                 var plan=await Task.Run(prepare);
-                return await WechatMixedDraft.Fill(plan,sidebar,ThisEditor,caret,()=>MixedContinuationCaret(editor),permit,
+                if (plan.Count!=1 || plan[0].Png is not {} png)
+                    return await WechatMixedDraft.Fill(plan,sidebar,ThisEditor,caret,()=>MixedContinuationCaret(editor),permit,
+                        arrow?.MediaObserver);
+                if (!ThisEditor() || proof==null) return "会话或焦点变化，未填入";
+                var source=SHA256.HashData(png);
+                var before=CurrentImage();
+                if (arrow!=null && stagedImage is {} receipt)
+                {
+                    var action=receipt.Decide(target.Handle,target.ProcessId,editor,rect,proof,source,before,Environment.TickCount64);
+                    if (action==ImageAction.Stop)
+                    {
+                        WeChatArrowTrace.Mark(ArrowStage.ArrowImageMismatch);
+                        return "这张图片曾放入草稿，当前未能核对一致，请先检查微信输入框";
+                    }
+                    if (action==ImageAction.UseExisting)
+                        return ThisEditor() && arrow.UseExisting(receipt) ? null : "未能再确认这张图片，未重复粘贴";
+                }
+                var result=await WechatMixedDraft.Fill(plan,sidebar,ThisEditor,caret,()=>MixedContinuationCaret(editor),permit,
                     arrow?.MediaObserver);
+                if (result==null && ThisEditor())
+                {
+                    stagedImage=new(target.Handle,target.ProcessId,editor,rect,proof,source,before,CurrentImage(),Environment.TickCount64);
+                    arrow?.TrackImage(stagedImage);
+                }
+                return result;
             }
             finally { mixedWatch=null; }
         },true,arrow:arrow);
