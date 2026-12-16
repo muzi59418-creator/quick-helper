@@ -50,6 +50,7 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
             }
             else
             {
+                if (AdoptLatestPanelPresentation(owner)) return true;
                 TryParkOnOwnPanel();
                 if (IsParkedArrowWitness(arrowWitness,owner))
                 {

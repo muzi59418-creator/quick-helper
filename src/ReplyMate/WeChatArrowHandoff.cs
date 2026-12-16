@@ -65,6 +65,7 @@ internal sealed partial class WeChatDraftQa
     // routed arrow must still prove the live returned composer.
     internal void ObserveArrowPanelActivation(bool active,nint other)
     {
+        RememberPanelArrival(active,other);
         if(!active)
         {
             RevokeArrowWitness();

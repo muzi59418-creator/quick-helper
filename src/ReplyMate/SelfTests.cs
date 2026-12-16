@@ -1118,6 +1118,7 @@ public static class SelfTests
         Test("微信切会话首击：侧栏先激活时只认同一会话的新鲜证据，切回后等待真实光标",DraftFocusChecks.IdleSidebarReturn);
         Test("微信手动发送后：置为第一行的绿色会话不等于搜索，实际搜索仍阻断填入",DraftFocusChecks.FirstConversationIsNotSearch);
         Test("微信连续左箭头：长单段使用单一文字包，尾行呈现稳定且仍有光标才可发送",DraftFocusChecks.LongArrowText);
+        Test("微信侧栏先激活：不依赖旧光标或轮询，认鲜活标题并在真正返回后重验",DraftFocusChecks.PanelFirstGesture);
         Test("微信图文：已测框与变宽编辑区的末端光标可识别，多个光标不输入",DraftFocusChecks.ResizedCaret);
         Test("微信左箭头：只允许新鲜的本侧栏交回，原窗口、输入框和光标必须重验",DraftFocusChecks.OwnPanelArrowWitness);
         Test("微信左箭头：重新回到原框的可恢复纯文字容许两次闪烁，不延长不透明内容许可",PreviewClipboardChecks.ReacquiredCaretBudget);

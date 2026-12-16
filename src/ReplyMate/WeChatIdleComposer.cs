@@ -14,15 +14,16 @@ internal sealed partial class WeChatDraftQa
     // checks still have to see a fresh live caret before any content can move.
     bool TryFocusIdleComposer(ComposerPress press,Func<bool> samePending)
     {
-        if (!press.ExplicitForegroundPair || !previewTextOnly || enterprise ||
-            press.ForegroundEditor==0 || press.Owner.AppName!="微信") return false;
+        if (!press.ExplicitForegroundPair || !previewTextOnly || enterprise || press.Owner.AppName!="微信") return false;
+        var editor=press.FromPanelPresentation ? EditorOwner() : press.ForegroundEditor;
+        if (editor==0) return false;
         var area=WeChatIdleComposer.Probe(rect.Width,rect.Height,590+composerOffset);
         var title=new Rectangle(WeChatDraftHeader.TitleX,WeChatDraftHeader.TitleY,
             WeChatDraftHeader.TitleWidth(rect.Width),WeChatDraftHeader.TitleHeight);
         bool CurrentOwner()=>samePending() && Current() && !DesktopLink.KeyDown(1) && !Interrupt() &&
             !DesktopLink.KeyDown(0x5b) && !DesktopLink.KeyDown(0x5c) &&
-            EditorOwner()==press.ForegroundEditor && OwnPane(title) && OwnPane(area) && SameHeader() &&
-            Current() && EditorOwner()==press.ForegroundEditor && samePending();
+            EditorOwner()==editor && OwnPane(title) && OwnPane(area) && SameHeader() &&
+            Current() && EditorOwner()==editor && samePending();
         System.Drawing.Point? Locate()=>Capture(area.Left,area.Top,area.Width,area.Height,WeChatIdleComposer.Locate,null);
         if (area.IsEmpty || !CurrentOwner())
         { DraftTrace.Mark(DraftEvent.ForegroundPairIdleOwnerLost); return false; }
@@ -32,7 +33,7 @@ internal sealed partial class WeChatDraftQa
         var point=new Point{X=origin.X+area.Left+first.X,Y=origin.Y+area.Top+first.Y};
         var dest=WindowFromPoint(point);
         var local=point;
-        if (dest==0 || dest!=press.ForegroundEditor || GetAncestor(dest,2)!=press.Owner.Handle ||
+        if (dest==0 || dest!=editor || GetAncestor(dest,2)!=press.Owner.Handle ||
             GetWindowThreadProcessId(dest,out var pid)==0 || pid!=press.Owner.ProcessId ||
             !ScreenToClient(dest,ref local) || !GetClientRect(dest,out var client) ||
             local.X<0 || local.Y<0 || local.X>=client.Width || local.Y>=client.Height ||

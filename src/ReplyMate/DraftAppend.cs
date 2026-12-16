@@ -570,6 +570,7 @@ internal sealed partial class WeChatDraftQa
         {
             DraftTrace.Mark(DraftEvent.ForegroundPairFirstAtOwnPanel);
             if (append!=null && QaDoubleClickAllowed()) return true;
+            if (AdoptLatestPanelPresentation()) return true;
             TryParkOnOwnPanel();
             if (arrowWitness is {Idle:true} idle && AdoptParkedArrowWitness(idle,idle.Owner))
             {
@@ -589,8 +590,13 @@ internal sealed partial class WeChatDraftQa
         if (append is not {} item)
         {
             if (!OriginalGesture()) return false;
-            if (!previewTextOnly || DesktopLink.GetForegroundWindow()==sidebar) return true;
-            if (Current() && SameHeader() && Current()) return true;
+            if (!previewTextOnly) return true;
+            if (DesktopLink.GetForegroundWindow()==sidebar)
+            {
+                if (awaitingCaret is not {FromPanelPresentation:true} panel || SamePanelPresentation(panel)) return true;
+                DraftTrace.Mark(DraftEvent.ForegroundPairPanelTitleChanged);
+            }
+            else if (Current() && SameHeader() && Current()) return true;
             Disarm();
             GestureBlock="操作期间微信会话已切换，请重新选择话术";
             return false;

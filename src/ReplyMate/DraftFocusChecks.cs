@@ -335,6 +335,41 @@ internal static class DraftFocusChecks
             "切回期间更换同一窗口下的会话、控件或进入搜索均不得写入。");
     }
 
+    internal static void PanelFirstGesture()
+    {
+        const int start=100;
+        nint sidebar=95;
+        var area=new DesktopLink.Rect{Left=12,Top=5,Right=804,Bottom=949};
+        var arrival=new WeChatDraftQa.PanelArrival(Chat,area,start);
+        var shifted=area;
+        shifted.Left++;
+        Check(arrival.Allows(Chat,sidebar,sidebar,area,start) &&
+            !arrival.Allows(Chat,sidebar,Chat.Handle,area,start) &&
+            !arrival.Allows(Chat,sidebar,sidebar,shifted,start) &&
+            !arrival.Allows(Chat with {},sidebar,sidebar,area,start) &&
+            !arrival.Allows(Chat,sidebar,sidebar,area,start+1251),
+            "切入侧栏后，必须限定到同一个即时原窗，不能沿用旧窗口。");
+        using var sample=new System.Drawing.Bitmap(WeChatDraftHeader.Width(area.Width),WeChatDraftHeader.Height);
+        using (var g=System.Drawing.Graphics.FromImage(sample)) g.Clear(System.Drawing.Color.White);
+        Check(WeChatDraftHeader.ReadVisibleTitle(sample)==null,"没有渲染完标题的空窗不能被确认。");
+        int x=WeChatDraftHeader.TitleX-WeChatDraftHeader.X+6, y=WeChatDraftHeader.TitleY-WeChatDraftHeader.Y+5;
+        using (var g=System.Drawing.Graphics.FromImage(sample))
+            g.FillRectangle(System.Drawing.Brushes.Black,x,y,8,12);
+        var first=WeChatDraftHeader.ReadVisibleTitle(sample);
+        Check(first is {SearchActive:false} && WeChatDraftHeader.Read(sample)!.Failure(first.Title)==null,
+            "侧栏激活后读到的实体标题应与返回前台后使用同一指纹。");
+        sample.SetPixel(x+12,y,System.Drawing.Color.Black);
+        var second=WeChatDraftHeader.ReadVisibleTitle(sample)!;
+        var click=new WeChatDraftQa.ComposerPress(Chat,area,first!.Title,start,WideCaret:true,
+            ReturnFromOwnPanel:true,ExplicitForegroundPair:true,FromPanelPresentation:true);
+        Check(click.Confirm(Chat,area,first.Title,start,true,false,false,editor:61)==false &&
+            click.Confirm(Chat,area,second.Title,start,true,false,true,editor:61)==null &&
+            click.Confirm(Chat,shifted,first.Title,start,true,false,true,editor:61)==null &&
+            click.Confirm(Chat,area,first.Title,start,true,true,true,editor:61)==null &&
+            click.Confirm(Chat,area,first.Title,start,true,false,true,editor:61)==true,
+            "首击只可记当前新标题；跨聊天、搜索、移窗或无实际光标不能填入。");
+    }
+
     internal static void LongArrowText()
     {
         var longLine=new string('字',200);

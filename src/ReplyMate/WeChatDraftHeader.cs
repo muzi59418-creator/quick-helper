@@ -35,6 +35,25 @@ internal sealed record WeChatDraftHeader(bool SearchActive,byte[] Title)
             new(Search(pixels,width),HashTitle(pixels,width,TitleX-X,TitleY-Y,span)),null);
     }
 
+    internal static WeChatDraftHeader? ReadVisibleTitle(Bitmap frame)
+    {
+        int width=frame.Width, x=TitleX-X, span=width-x;
+        if (span is <MinTitle or >MaxTitle || frame.Height!=Height) return null;
+        return Sample<WeChatDraftHeader?>(frame,pixels=>
+        {
+            // Positive title ink, not a blank/loading frame or a washed-out
+            // thumbnail. Capture no words and persist no image or value.
+            int ink=0,y=TitleY-Y;
+            for (int dy=0;dy<TitleHeight;dy++)
+                for (int dx=0;dx<Math.Min(span,105);dx++)
+                {
+                    int p=pixels[(y+dy)*width+x+dx];
+                    if ((byte)(p>>16)<130 && (byte)(p>>8)<130 && (byte)p<130) ink++;
+                }
+            return ink>=18 ? new(Search(pixels,width),HashTitle(pixels,width,x,y,span)) : null;
+        },null);
+    }
+
     internal static bool SearchOnly(Bitmap frame) => frame.Width!=SearchWidth || frame.Height!=Height ||
         Sample(frame,pixels => Search(pixels,SearchWidth),true);
 

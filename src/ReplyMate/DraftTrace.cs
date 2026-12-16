@@ -56,7 +56,9 @@ internal enum DraftEvent
     ForegroundPairHeaderUnstable, ForegroundPairPointerRelease, ForegroundPairIdleUnknown,
     ForegroundPairIdleOwnerLost, ForegroundPairIdleFocusRequested, ForegroundPairIdleFocusResult,
     ForegroundPairHeaderOwned, ForegroundPairHeaderOverlap, ForegroundPairMouseActivate,
-    ForegroundPairMouseActivateRefused, ForegroundPairMouseActivationRow, ForegroundPairIdleHandoff
+    ForegroundPairMouseActivateRefused, ForegroundPairMouseActivationRow, ForegroundPairIdleHandoff,
+    ForegroundPairPanelArrival, ForegroundPairPanelTitleDenied, ForegroundPairPanelAdopted,
+    ForegroundPairPanelTitleChanged, ForegroundPairPanelComposerUnknown
 }
 
 internal static class DraftTrace
