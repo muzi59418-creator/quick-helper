@@ -38,10 +38,12 @@ internal static class WeChatMixedCaret
         var clip=Rectangle.Intersect(owned,new Rectangle(x-45,y-25,91,51));
         return clip.Width>=32 && clip.Height>=32 ? clip : null;
     }
-    internal static bool HasVisibleCaret(Bitmap image)
+    internal static bool HasVisibleCaret(Bitmap image) => ReadCaret(image,MaxBand,176);
+    internal static bool HasTextTailCaret(Bitmap image) => ReadCaret(image,MaxBand+10,ArrowTextCue.MaxHeight);
+    static bool ReadCaret(Bitmap image,int maxWidth,int maxHeight)
     {
         int width=image.Width,height=image.Height;
-        if(width is <32 or >MaxBand || height is <32 or >176) return false;
+        if(width<32 || width>maxWidth || height<32 || height>maxHeight) return false;
         var pixels=new int[width*height];
         try
         {
@@ -52,7 +54,7 @@ internal static class WeChatMixedCaret
                 Marshal.Copy(bitmap.Scan0,pixels,0,pixels.Length);
             }
             finally{image.UnlockBits(bitmap);}
-            return HasVisibleCaret(pixels,width,height);
+            return FindCaret(pixels,width,height,maxWidth,maxHeight);
         }
         finally {Array.Clear(pixels);}
     }
@@ -67,9 +69,13 @@ internal static class WeChatMixedCaret
         int r=(byte)(color>>16),g=(byte)(color>>8),b=(byte)color;
         return Math.Min(r,Math.Min(g,b))>=221 && Math.Max(r,Math.Max(g,b))-Math.Min(r,Math.Min(g,b))<=18;
     }
-    internal static bool HasVisibleCaret(int[] pixels,int width,int height)
+    internal static bool HasVisibleCaret(int[] pixels,int width,int height) =>
+        FindCaret(pixels,width,height,MaxBand,176);
+    internal static bool HasTextTailCaret(int[] pixels,int width,int height) =>
+        FindCaret(pixels,width,height,MaxBand+10,ArrowTextCue.MaxHeight);
+    static bool FindCaret(int[] pixels,int width,int height,int maxWidth,int maxHeight)
     {
-        if(width is <32 or >MaxBand || height is <32 or >176 || pixels.Length!=width*height) return false;
+        if(width<32 || width>maxWidth || height<32 || height>maxHeight || pixels.Length!=width*height) return false;
         int runs=0;
         bool Edge(int x,int y)
         {

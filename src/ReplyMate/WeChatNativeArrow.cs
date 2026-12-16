@@ -111,7 +111,7 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
                 Reject(ArrowStage.ReleaseSharedProof,GestureBlock ?? "箭头松开时未核对到同一个消息输入框");
                 return WeChatArrowOutcome.NoPrefill;
             }
-            var work=nativeArrowWork=new(this,owner,shortcut,LostArrow);
+            var work=nativeArrowWork=new(this,owner,shortcut,LostArrow,payload.Text!=null);
             try
             {
                 beginWork();
@@ -200,7 +200,7 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
         }
     }
 
-    sealed class NativeArrowWork(WeChatDraftQa client,TargetWindow owner,WeChatSendShortcut shortcut,Func<string?> lostArrow)
+    sealed class NativeArrowWork(WeChatDraftQa client,TargetWindow owner,WeChatSendShortcut shortcut,Func<string?> lostArrow,bool isText)
     {
         IntPtr editor;
         long priorBatch;
@@ -266,7 +266,7 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
             priorBatch=DesktopLink.LastPrefill.Id;
             editor=client.EditorOwner();
             if (editor==0 || !client.Current()) { CueBlock("ArrowNoNativeEditorBefore"); return; }
-            before=client.ArrowCue();
+            before=client.ArrowCue(wholeText:isText);
             if (before==null || client.EditorOwner()!=editor)
             {
                 before=null;
@@ -361,16 +361,20 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
             // Verify within a single blink cycle. Clipboard restoration can
             // finish just as the caret enters its dark phase. The existing
             // focus and input guards must still hold at every sample.
-            var deadline=Environment.TickCount64+800;
+            var deadline=Environment.TickCount64+(isText ? 1650 : 800);
+            var textCue=isText ? new ArrowTextCue(before) : null;
             bool read=false,changed=false;
             while (SameCompose())
             {
-                var after=client.ArrowCue();
+                var after=client.ArrowCue(wholeText:isText);
                 if (after!=null && !read) { read=true; WeChatArrowTrace.Mark(ArrowStage.PostCueRead); }
+                bool steady=textCue?.Stable(after,Environment.TickCount64) ?? true;
                 if (after!=null && (reuseImage || !CryptographicOperations.FixedTimeEquals(before,after)))
                 {
                     if (!changed) { changed=true; WeChatArrowTrace.Mark(ArrowStage.PostInkChanged); }
-                    if (client.MixedContinuationCaret(editor,ordinaryArrow:true,nearPress:client.ConfirmedPhysicalPointer()) && SameCompose())
+                    if (steady && (isText ? client.ArrowTextTailCaret(editor) :
+                        client.MixedContinuationCaret(editor,ordinaryArrow:true,nearPress:client.ConfirmedPhysicalPointer())) &&
+                        SameCompose())
                     {
                         WeChatArrowTrace.Mark(ArrowStage.PostCaretOwned);
                         // No asynchronous gap, reactivation or retry between
@@ -389,17 +393,19 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
             bool same=SameCompose();
             WeChatArrowTrace.Mark(same ? ArrowStage.PostCueTimeout : ArrowStage.PostGuardLost);
             client.ArrowNotice=(same
-                ? "未观察到当前输入框对这次填入的变化，未请求发送。请检查草稿。"
+                ? changed ? "已观察到填入，但未确认新文字和末尾光标，未请求发送。请检查草稿。"
+                    : "未观察到当前输入框对这次填入的变化，未请求发送。请检查草稿。"
                 : "预填后输入、会话或焦点变化，未请求发送。请检查草稿。")+Diagnostic;
         }
     }
     // Lightweight, foreground-owned cue only. No OCR, user draft text,
     // attachment enumeration/emptiness check, or saved pixels. Blink color
     // alone cannot be counted as a post-prefill visual change.
-    byte[]? ArrowCue()
+    byte[]? ArrowCue(bool wholeText=false)
     {
         int y=590+composerOffset;
-        var area=new Rectangle(305,y,rect.Width-329,Math.Min(176,rect.Height-y-65));
+        var area=wholeText ? ArrowTextCue.Area(rect.Width,rect.Height,y) :
+            new Rectangle(305,y,rect.Width-329,Math.Min(176,rect.Height-y-65));
         if (area.Width<250 || area.Width>WeChatMixedCaret.MaxBand+10 || area.Height<64 || !OwnPane(area)) return null;
         return Capture(area.X,area.Y,area.Width,area.Height,ArrowFingerprint,null);
     }

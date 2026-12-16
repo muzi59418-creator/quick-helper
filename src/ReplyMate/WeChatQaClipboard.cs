@@ -16,10 +16,10 @@ internal static class WeChatQaClipboard
 
     internal static Task<string?> PastePreviewText(string text, nint sidebar,
         Func<bool> stillSafe, Func<bool> hasCaret, Action usedDirectInput, Action? accepted=null, Action? abandon=null,
-        DraftClipboardPermit? permit=null,Action<string>? diagnostic=null,bool reacquiredCaret=false)
+        DraftClipboardPermit? permit=null,Action<string>? diagnostic=null,bool reacquiredCaret=false,bool arrow=false)
     {
         if (!WeChatQaSamples.CanUsePreviewText(text)) return Task.FromResult<string?>("话术文字格式不支持自动填入");
-        if (CanTypePreviewLine(text))
+        if (!NeedsPreviewPacket(text,arrow))
             return TypeWithoutClipboard(text, stillSafe, hasCaret, usedDirectInput, accepted);
         // Never type separators as keys. Esc, Enter or held modifiers cancel before dispatch.
         return PreviewClipboard.Paste(text, new WinDraftClipboard(sidebar), stillSafe, hasCaret,
@@ -45,6 +45,13 @@ internal static class WeChatQaClipboard
     internal static bool CanTypePreviewLine(string? text) =>
         text != null && WeChatQaSamples.CanUsePreviewText(text) &&
         !text.Any(c => char.IsControl(c) || char.IsSurrogate(c) || c is '\ufffe' or '\uffff');
+
+    // Key packets are delivered as a series of independent character events in
+    // Qt. Do not use that series for long direct-send text: a visible prefix
+    // could still have hundreds of characters queued behind it. Ctrl+V
+    // commits one whole, guarded Unicode text packet in the same editor.
+    internal static bool NeedsPreviewPacket(string text,bool arrow) =>
+        !CanTypePreviewLine(text) || arrow && text.Length>48;
 
     static bool ModifierHeld() => DesktopLink.KeyDown(0x10) || DesktopLink.KeyDown(0x11) ||
         DesktopLink.KeyDown(0x12) || DesktopLink.KeyDown(0x5b) || DesktopLink.KeyDown(0x5c);

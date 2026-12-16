@@ -335,6 +335,32 @@ internal static class DraftFocusChecks
             "切回期间更换同一窗口下的会话、控件或进入搜索均不得写入。");
     }
 
+    internal static void LongArrowText()
+    {
+        var longLine=new string('字',200);
+        Check(WeChatQaClipboard.NeedsPreviewPacket(longLine,true) &&
+            !WeChatQaClipboard.NeedsPreviewPacket(longLine,false) &&
+            !WeChatQaClipboard.NeedsPreviewPacket("短话术",true) &&
+            WeChatQaClipboard.NeedsPreviewPacket("第一段\n第二段",true),
+            "左箭头的长单段不应让微信逐字接收；双击和短句不改变。");
+        var text=new ArrowTextCue(new byte[]{0,1,2});
+        Check(!text.Stable(new byte[]{1,1,2},0) &&
+            !text.Stable(new byte[]{1,1,2},35) &&
+            !text.Stable(new byte[]{1,2,2},52) &&
+            text.Stable(new byte[]{1,2,2},92) &&
+            !text.Stable(new byte[]{0,1,2},105) &&
+            !text.Stable(new byte[]{1,2,2},116),"只有稳定变化且不是之前的文本才允许复核尾部。");
+        var pane=ArrowTextCue.Area(792,944,699);
+        Check(pane.Height>180 && pane.Bottom<900 && pane.Right<780,"长文本判定没有覆盖编辑区底部或吞入工具栏。");
+        var pixels=Enumerable.Repeat(unchecked((int)0xfffafafa),pane.Width*pane.Height).ToArray();
+        for (int y=177;y<191;y++) pixels[y*pane.Width+pane.Width-8]=unchecked((int)0xff07c160);
+        Check(WeChatMixedCaret.HasTextTailCaret(pixels,pane.Width,pane.Height) &&
+            !WeChatMixedCaret.HasVisibleCaret(pixels,pane.Width,pane.Height),
+            "前一版窄框无法看见的末行光标现在应只在纯文字路径明确辨认。");
+        for (int y=177;y<191;y++) pixels[y*pane.Width+30]=unchecked((int)0xff07c160);
+        Check(!WeChatMixedCaret.HasTextTailCaret(pixels,pane.Width,pane.Height),"有两个可能的插入点时不可发送。");
+    }
+
     internal static void ResizedCaret()
     {
         foreach(int frame in new[]{650,792,806,960,1120,1450})

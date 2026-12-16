@@ -626,7 +626,7 @@ internal sealed partial class WeChatDraftQa
             return false;
         }
         var owner=target;
-        var permit=LastClipboardPermit=!enterprise && owner?.AppName=="微信" && !WeChatQaClipboard.CanTypePreviewLine(text)
+        var permit=LastClipboardPermit=!enterprise && owner?.AppName=="微信" && WeChatQaClipboard.NeedsPreviewPacket(draftText,arrow!=null)
             ? (arrow!=null && !useQaArrowClipboard
                 ? DraftClipboardPermit.CaptureArrowReplacement(new WinDraftClipboard(sidebar),DraftClipboardConsent.ArrowReplacementToken)
                 : null) ?? DraftClipboardPermit.CaptureForWeChat(new WinDraftClipboard(sidebar),owner.ProcessId,
@@ -660,7 +660,7 @@ internal sealed partial class WeChatDraftQa
                 return WeChatQaClipboard.PastePreviewText(draftText,sidebar,
                     ()=>safe() && (sent || prior==null || AppendCurrent(prior)),visible,
                     ()=>UsedDirectInput=true,Accepted,()=>next?.Revoke(),permit,
-                    arrow==null ? null : arrow.PacketBlock,reacquiredCaret:arrow?.ReacquiredComposer==true);
+                    arrow==null ? null : arrow.PacketBlock,reacquiredCaret:arrow?.ReacquiredComposer==true,arrow:arrow!=null);
             },true,prior,Seed,arrow);
             return success;
         }
