@@ -565,9 +565,18 @@ internal sealed partial class WeChatDraftQa
         // Only the first press of a new gesture may adopt a new conversation.
         // Weixin can reuse both HWNDs when changing chats. A prior append must
         // prove its original tail; stale focus/press evidence is not a veto.
-        if (!previewTextOnly || DesktopLink.GetForegroundWindow()==sidebar)
+        if (!previewTextOnly) return QaDoubleClickAllowed();
+        if (DesktopLink.GetForegroundWindow()==sidebar)
         {
-            if(previewTextOnly) DraftTrace.Mark(DraftEvent.ForegroundPairFirstAtOwnPanel);
+            DraftTrace.Mark(DraftEvent.ForegroundPairFirstAtOwnPanel);
+            if (append!=null && QaDoubleClickAllowed()) return true;
+            TryParkOnOwnPanel();
+            if (arrowWitness is {Idle:true} idle && AdoptParkedArrowWitness(idle,idle.Owner))
+            {
+                DraftTrace.Mark(DraftEvent.ForegroundPairIdleHandoff);
+                GestureBlock=null;
+                return true;
+            }
             return QaDoubleClickAllowed();
         }
         if (append!=null && QaDoubleClickAllowed()) return true;

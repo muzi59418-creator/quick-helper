@@ -65,7 +65,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         bool ExplicitForegroundPair=false)
     {
         internal bool MayReturnFromOwnPanel => ForegroundEditor==0 ||
-            ReturnFromOwnPanel && WideCaret && (EditorPointer!=null || PassiveArrowCaret);
+            ReturnFromOwnPanel && WideCaret && (EditorPointer!=null || PassiveArrowCaret || ExplicitForegroundPair);
         internal bool Fresh(long now)=>ReturnFromOwnPanel
             ? At>=0 && now-At is >=0 and <=ArrowComposerWitness.ReturnLifetime : AutoClickIsFresh(At,now);
         internal bool Matches(TargetWindow? owner,DesktopLink.Rect rect,byte[]? title,long now) =>
@@ -1053,6 +1053,16 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             long epoch=GestureEpoch; // matched by both WPF presses
             bool SamePending() => GestureEpoch==epoch && ReferenceEquals(click,awaitingCaret) &&
                 !allowed && SameBinding() && click.Matches(target,rect,proof,Environment.TickCount64);
+            // Only a full user gesture, not a first press, passive timer,
+            // or ordinary parked caret, can request focus in the empty field.
+            bool mayFocus=click.ExplicitForegroundPair && previous==null;
+            void FocusIfReleased()
+            {
+                if (!mayFocus || DesktopLink.KeyDown(1)) return;
+                mayFocus=false;
+                DraftTrace.Mark(DraftEvent.ForegroundPairPointerRelease);
+                TryFocusIdleComposer(click,SamePending);
+            }
             if (PendingAtSidebar(click))
             {
                 if(arrow!=null) WeChatArrowTrace.Mark(ArrowStage.FillOwnPanelReturnStarted);
@@ -1062,7 +1072,11 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
                 try
                 {
                     seen=await click.RecheckFromSidebar(sidebar,SamePending,DesktopLink.GetForegroundWindow,
-                        hwnd=>RequestReturn(hwnd,-1),()=>Environment.TickCount64,()=>InspectAwaitingCaret(click),Task.Delay,returnGap);
+                        hwnd=>RequestReturn(hwnd,-1),()=>Environment.TickCount64,()=>{
+                            var presented=InspectAwaitingCaret(click);
+                            if(presented==false) FocusIfReleased();
+                            return presented;
+                        },Task.Delay,returnGap);
                 }
                 finally { returningForCaret=null; }
                 if (!seen || !SamePending() || !Current())
@@ -1082,19 +1096,11 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             else
             {
                 if(arrow!=null) WeChatArrowTrace.Mark(ArrowStage.FillAwaitingForegroundCaret);
-                // This runs only for a completed row gesture or arrow, never a
-                // single row press, passive timer sample, or parked witness.
-                bool mayFocus=click.ExplicitForegroundPair && previous==null;
                 while (SamePending() && Current())
                 {
                     ObserveAwaitingCaret(click);
                     if (awaitingCaret==null) break;
-                    if (mayFocus && !DesktopLink.KeyDown(1))
-                    {
-                        mayFocus=false;
-                        DraftTrace.Mark(DraftEvent.ForegroundPairPointerRelease);
-                        if (TryFocusIdleComposer(click,SamePending)) continue;
-                    }
+                    FocusIfReleased();
                     await Task.Delay(25);
                 }
             }

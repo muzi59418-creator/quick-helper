@@ -1115,6 +1115,7 @@ public static class SelfTests
         Test("微信 A→B→A：搜索或会话标题变化立即撤销旧证据",DraftFocusChecks.ChangedChat);
         Test("微信切会话首击：普通窗口按实时边框定位空白输入区，不依赖旧坐标",()=>DraftFocusChecks.IdleComposer(true));
         Test("微信切会话首击：已有内容、可用发送键、歧义和缺失边框不触发聚焦",()=>DraftFocusChecks.IdleComposer(false));
+        Test("微信切会话首击：侧栏先激活时只认同一会话的新鲜证据，切回后等待真实光标",DraftFocusChecks.IdleSidebarReturn);
         Test("微信手动发送后：置为第一行的绿色会话不等于搜索，实际搜索仍阻断填入",DraftFocusChecks.FirstConversationIsNotSearch);
         Test("微信图文：已测框与变宽编辑区的末端光标可识别，多个光标不输入",DraftFocusChecks.ResizedCaret);
         Test("微信左箭头：只允许新鲜的本侧栏交回，原窗口、输入框和光标必须重验",DraftFocusChecks.OwnPanelArrowWitness);

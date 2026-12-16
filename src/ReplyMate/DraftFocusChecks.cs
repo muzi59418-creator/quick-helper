@@ -312,6 +312,29 @@ internal static class DraftFocusChecks
             "不明确的编辑区不能请求焦点。");
     }
 
+    internal static void IdleSidebarReturn()
+    {
+        const int oldAt=650;
+        nint panel=95,editor=61;
+        var box=new DesktopLink.Rect{Left=12,Top=5,Right=804,Bottom=949};
+        var first=new byte[]{1,4,5};
+        var second=new byte[]{1,4,6};
+        var parked=new ArrowComposerWitness(Chat,box,second,editor,null,109,IdleObservedAt:oldAt)
+            .Park(Chat,Chat.Handle,panel,panel,box);
+        Check(parked is {Idle:true} && parked.IdleFresh(oldAt+120) &&
+            !parked.IdleFresh(oldAt-1) && !parked.IdleFresh(oldAt+1251) &&
+            !parked.Reproof(Chat,box,first,editor),"只能保留当前前台新会话的近期证据。");
+        var press=new WeChatDraftQa.ComposerPress(Chat,box,second,oldAt+120,editor,
+            WideCaret:true,ReturnFromOwnPanel:true,ExplicitForegroundPair:true);
+        Check(press.MayReturnFromOwnPanel && press.Confirm(Chat,box,second,oldAt+121,true,false,false,editor:editor)==false,
+            "切回已测空框不是写入许可，实际看见光标才允许填入。");
+        Check(press.Confirm(Chat,box,first,oldAt+121,true,false,true,editor:editor)==null &&
+            press.Confirm(Chat,box,second,oldAt+121,true,false,true,editor:91)==null &&
+            press.Confirm(Chat,box,second,oldAt+121,true,true,true,editor:editor)==null &&
+            press.Confirm(Chat,box,second,oldAt+121,true,false,true,editor:editor)==true,
+            "切回期间更换同一窗口下的会话、控件或进入搜索均不得写入。");
+    }
+
     internal static void ResizedCaret()
     {
         foreach(int frame in new[]{650,792,806,960,1120,1450})

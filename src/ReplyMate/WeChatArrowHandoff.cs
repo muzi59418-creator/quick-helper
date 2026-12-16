@@ -9,9 +9,11 @@ namespace ReplyMate;
 // pointer is optional and can only narrow an otherwise ambiguous caret scan.
 // This is route evidence, not a send ticket. No draft content is retained.
 internal sealed record ArrowComposerWitness(TargetWindow Owner,DesktopLink.Rect Rect,byte[] Header,nint Editor,
-    WeChatDraftQa.Point? Pointer,int ComposerOffset,bool Parked=false)
+    WeChatDraftQa.Point? Pointer,int ComposerOffset,bool Parked=false,long IdleObservedAt=-1)
 {
     internal const int ReturnLifetime=1250;
+    internal bool Idle=>IdleObservedAt>=0;
+    internal bool IdleFresh(long now)=>!Idle || now-IdleObservedAt is >=0 and <=ReturnLifetime;
 
     internal static ArrowComposerWitness? FromOwnedCaret(TargetWindow owner,DesktopLink.Rect rect,byte[] header,
         nint editor,WeChatDraftQa.Point? pointer,int offset,bool fullPaneCaret,bool nearPhysicalCaret)
@@ -79,7 +81,7 @@ internal sealed partial class WeChatDraftQa
 
     void ObserveArrowWitness(nint foreground,bool pressed,long now)
     {
-        if (enableArrowHandoff?.Invoke()!=true || !previewTextOnly || nativeArrowWork!=null || mixedWatch!=null || returnGap.Active)
+        if (!previewTextOnly || nativeArrowWork!=null || mixedWatch!=null || returnGap.Active)
         {
             RevokeArrowWitness();
             lastWitnessTrace=null;
@@ -177,11 +179,24 @@ internal sealed partial class WeChatDraftQa
                 arrowWitness=null;
             }
         }
-        bool fullCaret=Owned(area) && Sample(area,WeChatMixedCaret.HasVisibleCaret,false);
-        bool nearCaret=!fullCaret && hint is {} p &&
+        bool arrowHandoff=enableArrowHandoff?.Invoke()==true;
+        bool fullCaret=arrowHandoff && Owned(area) && Sample(area,WeChatMixedCaret.HasVisibleCaret,false);
+        bool nearCaret=arrowHandoff && !fullCaret && hint is {} p &&
             WeChatMixedCaret.NearPressArea(area,p.X,p.Y) is {} nearby && Owned(nearby) &&
             Sample(nearby,WeChatMixedCaret.HasVisibleCaret,false);
         var witnessed=ArrowComposerWitness.FromOwnedCaret(owner,box,frame.Title,state.Editor,hint,offset,fullCaret,nearCaret);
+        if (witnessed==null && !pressed && !down)
+        {
+            // A transition to our sidebar (including accessibility
+            // activation) can precede WM_MOUSEACTIVATE. Retain only a fresh,
+            // confirmed idle composer, never the previous chat's coordinates.
+            // Re-read the editor in the foreground before any focus request.
+            var idle=WeChatIdleComposer.Probe(box.Width,box.Height,y);
+            if (!idle.IsEmpty && Owned(idle) && Sample(idle,WeChatIdleComposer.Locate,null)!=null)
+                witnessed=new(owner,box,frame.Title,state.Editor,null,offset,IdleObservedAt:now);
+            else if(arrowWitness?.Idle==true)
+                RevokeArrowWitness();
+        }
         if (witnessed==null)
         {
             if (!CrossedToOwnPanel()) TraceWitness(ArrowStage.ArrowWitnessCaretNotVisible);
@@ -201,6 +216,7 @@ internal sealed partial class WeChatDraftQa
     void TryParkOnOwnPanel(nint previous=0)
     {
         if (arrowWitness is not {Parked:false} witness ||
+            !witness.IdleFresh(Environment.TickCount64) ||
             !DesktopLink.GetWindowRect(witness.Owner.Handle,out var r)) return;
         var parked=witness.Park(boundCandidate?.Invoke(sidebar,false),
             previous==0 ? lastWitnessForeground : previous,sidebar,DesktopLink.GetForegroundWindow(),r);
@@ -214,6 +230,7 @@ internal sealed partial class WeChatDraftQa
         ArrowStage? block=null;
         if (witness==null || !witness.Parked) block=ArrowStage.ArrowWitnessNoSample;
         else if (DesktopLink.GetForegroundWindow()!=sidebar) block=ArrowStage.ArrowWitnessWrongForeground;
+        else if (!witness.IdleFresh(Environment.TickCount64)) block=ArrowStage.ArrowWitnessAgedOut;
         else if (!ReferenceEquals(witness,arrowWitness) || !ReferenceEquals(witness.Owner,owner) ||
             !ReferenceEquals(boundCandidate?.Invoke(sidebar,false),owner)) block=ArrowStage.ArrowWitnessBindingMismatch;
         else if (!DesktopLink.IsWindowVisible(sidebar) || DesktopLink.IsIconic(sidebar) ||
@@ -243,7 +260,8 @@ internal sealed partial class WeChatDraftQa
         // Still unconfirmed; this cannot satisfy the draft preflight until
         // existing ReturnFromSidebar rereads the same real foreground editor.
         awaitingCaret=new(owner,rect,proof,Environment.TickCount64,witness.Editor,WideCaret:true,
-            EditorPointer:witness.Pointer,ReturnFromOwnPanel:true,PassiveArrowCaret:witness.Pointer==null);
+            EditorPointer:witness.Pointer,ReturnFromOwnPanel:true,PassiveArrowCaret:witness.Pointer==null && !witness.Idle,
+            ExplicitForegroundPair:witness.Idle);
         WeChatArrowTrace.Mark(ArrowStage.ArrowWitnessConsumed);
         return true;
     }
