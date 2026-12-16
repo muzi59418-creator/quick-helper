@@ -255,6 +255,57 @@ internal static class DraftFocusChecks
             WeChatDraftHeader.SearchOnly(activeSearch),"真正的搜索提示没有阻断填入。");
     }
 
+    internal static void IdleComposer(bool positive)
+    {
+        // Synthetic light-theme region only. No calls into a real desktop,
+        // no message sending and no screenshots or user strings in fixtures.
+        foreach (var (width,height,band) in new[] {(650,760,612),(792,944,699),(965,959,733),(1450,1150,842)})
+        {
+            var area=WeChatIdleComposer.Probe(width,height,band);
+            Check(!area.IsEmpty && area.Top<band && area.Bottom<height,"编辑器检查区越界。");
+            int left=11,right=area.Width-10,top=width==792?13:19,bottom=area.Height-10;
+            using var bmp=new System.Drawing.Bitmap(area.Width,area.Height);
+            static System.Drawing.Color Gray(int g)=>System.Drawing.Color.FromArgb(g,g,g);
+            using (var g=System.Drawing.Graphics.FromImage(bmp))
+            {
+                g.Clear(Gray(250));
+                using var border=new System.Drawing.Pen(Gray(231));
+                using var hint=new System.Drawing.SolidBrush(Gray(202));
+                using var inactive=new System.Drawing.SolidBrush(Gray(237));
+                using var label=new System.Drawing.SolidBrush(Gray(165));
+                g.DrawRectangle(border,left,top,right-left,bottom-top);
+                for (int x=left+15;x<left+147;x+=4) g.FillRectangle(hint,x,top+15,1,16);
+                g.FillRectangle(inactive,right-63,bottom-37,52,30);
+                for (int x=right-49;x<right-23;x+=3) g.FillRectangle(label,x,bottom-28,1,12);
+            }
+            if (positive)
+            {
+                var pt=WeChatIdleComposer.Locate(bmp);
+                Check(pt is {} found && found.X>left+80 && found.X<right-80 &&
+                    found.Y>top+28 && found.Y<bottom-45 && bmp.GetPixel(found.X,found.Y).ToArgb()==Gray(250).ToArgb(),
+                    "普通窗口、窄窗或尺寸改变时未定位到空白输入区。");
+                continue;
+            }
+            void Deny(int x,int y,int dx,int dy,System.Drawing.Color color,string label)
+            {
+                using var changed=(System.Drawing.Bitmap)bmp.Clone();
+                using (var g=System.Drawing.Graphics.FromImage(changed))
+                using (var brush=new System.Drawing.SolidBrush(color)) g.FillRectangle(brush,x,y,dx,dy);
+                Check(WeChatIdleComposer.Locate(changed)==null,"不应向这种区域请求聚焦："+label);
+            }
+            Deny(left,top,right-left+1,2,Gray(250),"没有编辑器边界");
+            Deny(left,top+7,right-left,1,Gray(226),"多条边界");
+            Deny(left+10,top+10,154,28,Gray(250),"没有占位提示");
+            Deny(left+14,top+12,1,20,System.Drawing.Color.FromArgb(7,193,96),"已有光标");
+            Deny(left+14,top+12,12,15,Gray(31),"已有文字");
+            Deny(right-51,top+9,30,30,System.Drawing.Color.Pink,"已放图片");
+            Deny(right-63,bottom-37,52,30,System.Drawing.Color.Green,"发送键可用");
+            Deny(right-63,bottom-37,52,30,Gray(237),"没有发送键");
+        }
+        Check(WeChatIdleComposer.Probe(649,900,631).IsEmpty && WeChatIdleComposer.Probe(792,944,910).IsEmpty,
+            "不明确的编辑区不能请求焦点。");
+    }
+
     internal static void ResizedCaret()
     {
         foreach(int frame in new[]{650,792,806,960,1120,1450})
