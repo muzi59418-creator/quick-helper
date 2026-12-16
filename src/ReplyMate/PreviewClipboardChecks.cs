@@ -277,6 +277,37 @@ internal static class PreviewClipboardChecks
                 else Check(permit?.Discarded==true);
             }
         });
+        test("个人微信：空属主只有独立授权且序列和格式集合未变时才能替换",()=>{
+            foreach(var mode in new[]{"stable","off","capture-empty","capture-zero","capture-busy","owner-change",
+                "sequence-change","shape-change","last-shape-change","revoked","focus","owner-change-at-stage","media"})
+            {
+                var f=new Fake(false){Owner=0};
+                Guid? token=mode=="off" ? null : Guid.NewGuid();
+                if(mode=="capture-empty") f.Values.Clear();
+                if(mode=="capture-zero") f.Sequence=0;
+                if(mode=="capture-busy") f.BusyUntil=1;
+                f.OnRead=()=>{if(mode!="capture-empty") Check(f.Clears>0);};
+                var permit=DraftClipboardPermit.CapturePersonalReplacement(f,true,false,()=>token);
+                if(mode=="owner-change") f.Owner=47;
+                if(mode=="sequence-change") f.Sequence++;
+                if(mode=="shape-change") f.Values[15]=[7];
+                if(mode=="revoked") token=null;
+                if(mode=="focus") f.InFocus=false;
+                int formats=0;
+                if(mode=="last-shape-change") f.OnFormats=()=>{if(++formats==3) f.Values[15]=[9];};
+                if(mode=="owner-change-at-stage") f.OnFormats=()=>{f.Owner=19;};
+                // A totally empty, zero-owner packet needs no replacement.
+                if(mode is "capture-empty" or "capture-zero" or "capture-busy") { Check(permit==null); continue; }
+                string? result=mode=="media"
+                    ? PreviewClipboard.PasteMixedPart(null,[1,2,3],f,()=>f.InFocus,()=>true,()=>false,
+                        ()=>f.Pasted++,ms=>{f.Time+=ms;return Task.CompletedTask;},()=>f.Time,permit).GetAwaiter().GetResult()
+                    : f.Run(permit:permit);
+                bool success=mode is "stable" or "media";
+                Check((result==null)==success && f.Pasted==(success ? 1 : 0) &&
+                    f.Clears==(success ? 2 : 0) && !f.Locked);
+                Check(!success || permit!.Discarded);
+            }
+        });
         test("微信左箭头：本次输入的延迟时钟和可核实的移动不打断，其他按键仍停止",()=>{
             var first=new WeChatDraftQa.ArrowInputClock(90,1,(2,100));
             Check(first.Accept(90,()=>false) && first.Accept(100,()=>false) && first.Accept(101,()=>true));

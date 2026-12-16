@@ -65,6 +65,7 @@ internal sealed class DraftClipboardPermit
     readonly uint[]? sourceFormats;
     readonly DraftClipboardPermit? generic;
     internal bool PersonalReplacement { get; private init; }
+    internal bool OwnerlessReplacement => PersonalReplacement && owner==0;
     internal bool Discarded { get; private set; }
     internal bool ScopedWeChat => weChatPid>0;
 
@@ -90,8 +91,28 @@ internal sealed class DraftClipboardPermit
         bool isolatedQa,Func<Guid?> currentToken)
     {
         if (!personalWeChat || isolatedQa) return null;
-        var permit=Capture(bus,currentToken);
-        return permit==null ? null : new(permit.window,permit.owner,permit.sequence,permit.token,currentToken)
+        var before=bus.Sequence;
+        var source=bus.Owner;
+        if (bus.Window==0 || before==0 || currentToken() is not Guid token || token==Guid.Empty ||
+            bus.Sequence!=before || bus.Owner!=source) return null;
+        uint[]? formats=null;
+        if(source==0)
+        {
+            // A destroyed clipboard-owner window can leave a valid packet
+            // with a nonzero sequence. Pin bounded metadata under the lock;
+            // never request or inspect its contents to get permission.
+            if(!bus.Open()) return null;
+            bool closed;
+            try
+            {
+                if (bus.Sequence!=before || bus.Owner!=0 || bus.Formats() is not {} available ||
+                    !BoundedFormats(available)) return null;
+                formats=available.ToArray();
+            }
+            finally { closed=bus.Close(); }
+            if(!closed || currentToken()!=token || bus.Sequence!=before || bus.Owner!=0) return null;
+        }
+        return new(bus.Window,source,before,token,currentToken,sourceFormats:formats)
             { PersonalReplacement=true };
     }
 
@@ -145,10 +166,15 @@ internal sealed class DraftClipboardPermit
     // plain-text transport names (not prefixes), alongside native Unicode.
     // Unverified WeChat, HTML/RTF, bitmaps, virtual files and OLE objects are
     // not eligible for discard. Bytes from unknown providers are never read.
+    static bool BoundedFormats(uint[] formats)=>formats.Length is >0 and <=16 &&
+        formats.All(f=>f!=0) && formats.Distinct().Count()==formats.Length;
+
     internal bool Allows(IDraftClipboard bus,uint[] formats)
     {
         if (!Current(bus)) return false;
-        if (PersonalReplacement) return formats.Length is >0 and <=16 && Current(bus);
+        if (PersonalReplacement)
+            return BoundedFormats(formats) && (!OwnerlessReplacement ||
+                sourceFormats!=null && sourceFormats.SequenceEqual(formats)) && Current(bus);
         if (weChatPid==0)
             return formats.Contains(13u) && formats.Any(f=>f>=0xc000) &&
                 formats.All(f=>f is 1 or 7 or 13 or 16 ||

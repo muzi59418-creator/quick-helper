@@ -236,8 +236,11 @@ internal sealed partial class PreviewClipboard : IDisposable
             bool textDraft=!allowed.Contains(2u);
             bool hasDib=formats.Contains(8u) || formats.Contains(17u);
             uint pngFormat=0;
-            if (textDraft && formats.Length!=0 && owner==0) return Unsupported;
-            bool cannotSnapshot=textDraft && hasDib && !PermitStandaloneDib(formats,out pngFormat) ||
+            bool ownerless=owner==0 && formats.Length!=0;
+            bool ownerlessReplacement=ownerless && permit?.OwnerlessReplacement==true;
+            if (ownerlessReplacement && !permit!.Allows(bus,formats)) return Cancel;
+            if (textDraft && ownerless && !ownerlessReplacement) return Unsupported;
+            bool cannotSnapshot=ownerlessReplacement || textDraft && hasDib && !PermitStandaloneDib(formats,out pngFormat) ||
                 formats.Length!=0 && !formats.Contains(Unicode) && !hasDib;
             if (cannotSnapshot && permit?.PersonalReplacement!=true) return Unsupported;
             bool opaque=cannotSnapshot || formats.Any(id=>!allowed.Contains(id));
@@ -282,6 +285,9 @@ internal sealed partial class PreviewClipboard : IDisposable
                 (bus.Formats() is not { } finalFormats || !finalFormats.SequenceEqual(formats) ||
                  !permit.Allows(bus,finalFormats) || irreversibleDeadline?.Invoke()!=true))
             { DraftTrace.Mark(DraftEvent.ClipboardScopedRecheckDenied); return Cancel; }
+            if (ownerlessReplacement &&
+                (bus.Formats() is not { } lastFormats || !lastFormats.SequenceEqual(formats) ||
+                 !permit!.Allows(bus,lastFormats))) return Cancel;
             if (bus.Owner != owner || bus.Sequence != before) return Cancel;
             if (!bus.Empty()) return Busy;
             cleared = true;
