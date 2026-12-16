@@ -49,6 +49,8 @@ public static class SelfTests
             }).GetAwaiter().GetResult();
             Assert(observed.Count==1 && issue?.Contains("请核对草稿")==true);
         });
+        Test("微信 PDF：只接受单份本地文件，原名副本同名不同内容互不覆盖",()=>PdfDraftChecks.Files(Path.Combine(root,"pdf")));
+        Test("微信 PDF：单次 CF_HDROP、复核及取消，未发送不等于填入成功",()=>PdfDraftChecks.Paste(Path.Combine(root,"pdf-paste")));
         Test("附件试用仅允许实测的两个客户端版本", () => {
             Assert(WeChatAttachmentTrial.ClientVersionAllowed("Weixin","4.2.1.49",false));
             Assert(WeChatAttachmentTrial.ClientVersionAllowed("WXWork","5.0.16.6016",true));
@@ -410,8 +412,10 @@ public static class SelfTests
         Test("富文本在光标处粘图，文件独立显示并可移除", () => EditorRevisionChecks.PasteDropAndRemove(root));
         Test("纯图话术重开支持图前、图后输入和续贴，空框不入库且备份能恢复", () => EditorRevisionChecks.ImageOnly(root));
         Test("旧话术图文与附件保持兼容，支持继续内联插图", () => EditorRevisionChecks.InsertBeforePicture(root));
+        Test("图文布局：沿用旧版段落，保存与备份内联意图，微信填入保持对应边界", () => EditorRevisionChecks.ImageParagraphs(root));
         Test("八款插画主题同步到设置、编辑、分类与导入窗口", () => EditorRevisionChecks.DialogThemes(root));
         Test("搜索浮层保留原列表、前十条、编号、图文、显示全部、关闭与底部入口", () => SidebarChecks.SearchSheet(root));
+        Test("搜索覆盖当前分组所有一级和折叠二级，隔离其他组与回收站，保留历史", () => SidebarChecks.GroupSearch(root));
         Test("八款插画主题的删除弹窗与默认取消保护", () => SidebarChecks.PromptThemes(root));
         Test("八款插画主题默认值、五个旧值迁移及手动选择重开持久化", () => ThemeChecks.PreferencesRoundTrip(root));
         Test("八款插画主题的文字、选择、搜索及菜单对比度", ThemeChecks.Contrast);
@@ -909,9 +913,14 @@ public static class SelfTests
         Test("微信图文：等待图片期间切出再切回、新点击、换焦点或取消均不能恢复派发",DraftFocusChecks.InterruptedMixed);
         Test("微信首次点击：仅按住原输入框至微信激活才重取凭证，原始时限不延长",()=>DraftFocusChecks.Activation(true));
         Test("微信首次点击：松开、遮挡、拖动、换窗、重绑、过期均拒绝",()=>DraftFocusChecks.Activation(false));
+        Test("微信同一计时回合切到自身侧栏：只保留原 1 秒凭证，换窗不得写入",DraftFocusChecks.SameTickSidebarHandoff);
+        Test("微信标题通过后输入归属尚未读取：同侧栏能保留旧凭证，实际归属拒绝不可恢复",DraftFocusChecks.NativeEditorObservationHandoff);
         Test("微信连续双击：只接受空白起点、唯一末尾光标及原草稿轮廓",DraftAppendChecks.Surface);
+        Test("微信连续双击：只在两条已核对话术间补一个普通空格，保留原有空白",DraftAppendChecks.TextContinuation);
+        Test("微信草稿末尾复核后续写：不更新原时限，不为编辑过或到期草稿加分隔",DraftAppendChecks.RetouchedTextContinuation);
         Test("微信连续双击：窄窗和宽窗使用完整输入带，最右侧有文字时仍阻断",DraftAppendChecks.ResizedBand);
         Test("微信连续双击：两次采样间短按仅匹配同一行松开时间，不延长草稿时限",DraftAppendChecks.FastRowRelease);
+        Test("微信连续双击：重点击只可确认同一已生成文字末尾，不能恢复改动、切窗或超时",DraftAppendChecks.ExactTailRetouch);
         Test("微信连续双击：绑定、过期、焦点、选区、搜索、标题、异常和重复操作阻断",DraftAppendChecks.Guards);
         Test("微信连续双击：WPF 直属和二级分别接续，其他操作、单击、跨行不续填",()=>DraftAppendChecks.Rows(root));
         Test("微信双击：仅在原按下 850ms 内回原窗一次并实际复核光标",()=>DraftFocusChecks.SidebarBlink(true));
@@ -921,7 +930,13 @@ public static class SelfTests
 #endif
         Test("微信双击：首次点按不提示失败，一次失焦仅一个结果",()=>DraftFocusChecks.Routed(root,false));
         Test("微信双击：合成延迟填入、去旧提示、不同话术、无重复反馈",()=>DraftFocusChecks.Routed(root,true));
+        Test("微信双击复盘：就绪后的 359ms 首击失证；第二击不能借旧证或新证，完整重做才填入一次",()=>{
+            DraftFocusChecks.Routed(root,true,false);
+            DraftFocusChecks.Routed(root,true,true);
+        });
         Test("单击箭头：合成文件传输助手及身份／空草稿／附件变更阻断",()=>DockInteractionChecks.SelfArrow(root));
+        Test("单击箭头：合成两阶段填入、精确核对、单次提交与回执",()=>DockInteractionChecks.SelfArrowStages(root));
+        Test("普通微信箭头验收：独立快捷键、同路预填、一次请求、编辑和焦点拦截",()=>DockInteractionChecks.OrdinaryArrow(root));
         Test("话术左箭头：独立点击区域、完整正文、仅发送所点行一次", () => QuickSendChecks.Arrow(root));
         Test("话术左箭头：列表和搜索悬停区分不可用与本地直发，不穿透、不误发", () => QuickSendChecks.Affordance(root));
         Test("微信左箭头：未经实测的目标不发送，也不冒充填入入口",()=>QuickSendChecks.WeChatDraftArrow(root));
@@ -1100,6 +1115,8 @@ public static class SelfTests
         Test("微信 A→B→A：搜索或会话标题变化立即撤销旧证据",DraftFocusChecks.ChangedChat);
         Test("微信手动发送后：置为第一行的绿色会话不等于搜索，实际搜索仍阻断填入",DraftFocusChecks.FirstConversationIsNotSearch);
         Test("微信图文：已测框与变宽编辑区的末端光标可识别，多个光标不输入",DraftFocusChecks.ResizedCaret);
+        Test("微信左箭头：只允许新鲜的本侧栏交回，原窗口、输入框和光标必须重验",DraftFocusChecks.OwnPanelArrowWitness);
+        Test("微信左箭头：重新回到原框的可恢复纯文字容许两次闪烁，不延长不透明内容许可",PreviewClipboardChecks.ReacquiredCaretBudget);
         Test("微信回窗：系统受理后空前台、78ms 调度延迟及重复采样不误拒",()=>DraftFocusChecks.TransientZero(true));
         Test("微信回窗：200ms 总截止不补轮询，切窗、被拒、过期不放行",()=>DraftFocusChecks.TransientZero(false));
         Test("微信侧栏只请求一次返回，等待异步前台切换", () => {
@@ -1130,6 +1147,14 @@ public static class SelfTests
             }
         });
         PreviewClipboardChecks.Run(Test);
+        Test("Media clipboard observers: ordered dispatch metadata for pure image and mixed rows",MediaPasteChecks.Order);
+        Test("Media arrow: complete ordered fill issues one request; partial, duplicate or focus loss issues none",MediaPasteChecks.ArrowSubmit);
+        Test("Media clipboard observers: final acknowledgement cannot override an interrupted/uncertain transfer",MediaPasteChecks.Refusals);
+        Test("Media clipboard observers: one PDF packet without changing blank-composer or file protections",()=>MediaPasteChecks.Pdf(Path.Combine(root,"media-pdf-observer")));
+        Test("PDF file guard: the exact named staged file remains open and rejects normal writes or moves",()=>PdfDraftSubmissionChecks.Lease(Path.Combine(root,"pdf-send-file-lease")));
+        Test("PDF file guard: one dispatch plus terminal success and uninterrupted editor, no replay",()=>PdfDraftSubmissionChecks.Guard(Path.Combine(root,"pdf-send-terminal")));
+        Test("右键纯文字显式复制：只生成可完整进出剪贴板的标准 Unicode 文本",PreviewClipboardChecks.OwnPureTextCopy);
+        Test("右键纯文字显式复制：保留更新内容，写入前预分配，失败不会再次清空",PreviewClipboardChecks.OwnPureTextCopyGuard);
         Test("微信非文字剪贴板：单行中文保留空格，等光标后只操作一次", () => {
             int waits = 0, count = 0;
             const string line = " 【验收】原样填入 ABC，完成！ ";

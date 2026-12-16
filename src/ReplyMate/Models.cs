@@ -21,6 +21,11 @@ public sealed class ContentPart
     public string Text { get; set; } = "";
     public string Asset { get; set; } = "";
     public string Name { get; set; } = "";
+    // v22 and earlier displayed each unannotated mixed-content part in a
+    // separate paragraph. Zero is explicitly inline. More than one preserves
+    // intervening empty lines.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? ParagraphBreaksBefore { get; set; }
+    [JsonIgnore] internal int ParagraphsBefore => ParagraphBreaksBefore is >=0 and <=100 ? ParagraphBreaksBefore.Value : 1;
     [JsonIgnore] public string Summary => Kind == "text" ? Text : (Kind == "image" ? "图片 · " : "文件 · ") + Name;
 }
 public static class ReplyTitleColors
@@ -203,9 +208,12 @@ public sealed class Preferences : IJsonOnDeserializing
     public bool AttachWeChat { get; set; } = true;
     public bool AttachWeCom { get; set; } = true;
     public bool AttachDingTalk { get; set; } = true;
-    // Never reinterpret the legacy, local-only DirectSend setting as external consent.
+    // Neither this obsolete self-helper flag nor the local test toggle authorizes an external provider.
     public bool SendToWeChatSelf { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool AllowVerifiedWeChatDirectSend { get; set; }
     public bool DirectSend { get; set; }
+    // No inferred default or migration from old test-send settings.
+    public string WeChatArrowShortcut { get; set; } = "off";
     public string DoubleClickAction { get; set; } = "fill";
     public double FontSize { get; set; } = 15;
     // Older installations persisted 13 even if no size was chosen. Keep the saved

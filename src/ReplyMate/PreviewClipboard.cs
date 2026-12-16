@@ -11,14 +11,19 @@ namespace ReplyMate;
 
 // Paste-only path for line breaks, tabs and emoji. A single input gesture may
 // publish one UTF-16 packet; it may never emit an Enter key or retry a paste.
-internal sealed class PreviewClipboard : IDisposable
+internal sealed partial class PreviewClipboard : IDisposable
 {
     internal const string Unsupported = "无法安全备份原剪贴板，已保留原内容";
     internal const string RestoreIssue = "未能完整还原原剪贴板，请核对剪贴板和微信草稿";
+    internal const string CleanupIssue = "临时内容可能仍在剪贴板，请核对剪贴板和微信草稿";
+    internal const string CleanupIssueNotDispatched = "临时内容可能仍在剪贴板，请核对剪贴板";
     internal const string ChangedAfterPaste = "剪贴板已更新，已保留新内容，请核对微信草稿";
     const string Changed = "剪贴板已变化，已保留新内容";
     const string Busy = "剪贴板暂时不可用";
     const string Cancel = "已取消或聊天输入框已变化";
+    // Internal deferral, never interpreted as a dispatch or returned to UI.
+    const string WaitForOpaquePulse = "await-opaque-caret-pulse";
+    const string NoOpaquePulse = "未能及时核对消息输入框光标，已保留原剪贴板";
     const uint Unicode = 13;
     const int MaxBytes = 4 * 1024 * 1024;
     const string Exclude = "ExcludeClipboardContentFromMonitorProcessing";
@@ -30,7 +35,7 @@ internal sealed class PreviewClipboard : IDisposable
     readonly IDraftClipboard bus;
     readonly Packet original = new(), temporary = new();
     readonly HashSet<uint> allowed = new() { 1, 7, Unicode, 16 }; // ANSI, OEM, Unicode, locale
-    uint staged;
+    uint staged,restored;
     bool published, rollbackFailed;
 
     PreviewClipboard(IDraftClipboard bus) => this.bus = bus;
@@ -109,9 +114,11 @@ internal sealed class PreviewClipboard : IDisposable
         }
     }
 
-    bool PrepareText(string text)
+    bool PrepareText(string text,bool allowImageBoundary=false)
     {
-        if (!WeChatQaSamples.CanUsePreviewText(text) || text.IndexOfAny(['\ufffe','\uffff']) >= 0) return false;
+        if ((!WeChatQaSamples.CanUsePreviewText(text) &&
+            !(allowImageBoundary && WechatMixedDraft.CanUseImageBoundary(text))) ||
+            text.IndexOfAny(['\ufffe','\uffff']) >= 0) return false;
         byte[] bytes;
         try { bytes = new UnicodeEncoding(false,false,true).GetBytes(text.ReplaceLineEndings("\r\n") + "\0"); }
         catch (EncoderFallbackException) { return false; }
@@ -139,11 +146,15 @@ internal sealed class PreviewClipboard : IDisposable
 
     internal static Task<string?> PasteMixedPart(string? text, byte[]? png, IDraftClipboard bus,
         Func<bool> safe, Func<bool> caret, Func<bool> interrupted, Action paste, Func<int,Task> delay,
-        Func<long> clock) =>
+        Func<long> clock, DraftClipboardPermit? permit=null, uint? expectedSequence=null,
+        Action<uint>? rememberRestored=null,Func<bool>? beforeDispatch=null,Action? accepted=null) =>
         PasteCore(lease => PermitImageSnapshot(lease,bus) &&
-            (png==null ? text!=null && lease.PrepareText(text) :
+            (png==null ? text!=null && lease.PrepareText(text,allowImageBoundary:true) :
                 lease.PreparePayload(bus.Register("PNG"), (byte[])png.Clone())),
-            bus,safe,caret,interrupted,paste,delay,clock, recheckBlinkWhileStaged:true);
+            bus,safe,caret,interrupted,paste,delay,clock, recheckBlinkWhileStaged:true,
+            permit:permit?.ScopedWeChat==true ? null : permit,
+            expectedSequence:expectedSequence,rememberRestored:rememberRestored,
+            beforeDispatch:beforeDispatch,accepted:accepted);
 
     bool StillOurs => staged != 0 && bus.Owner == bus.Window && bus.Sequence == staged;
 
@@ -177,7 +188,41 @@ internal sealed class PreviewClipboard : IDisposable
             ((width*(long)bpp+31)/32)*4*height<=bytes.Length-size;
     }
 
-    string? Stage(uint before, nint owner, Func<bool> ready)
+    // Unrestorable clipboard changes need a recent rising edge with two
+    // visible samples, not a possibly trailing sample of a caret about to
+    // disappear. Reserve time for the final clipboard/focus/caret checks.
+    sealed class OpaqueCaretPulse(long budget,bool sameWeChatSource)
+    {
+        const int MinVisibleMs=25, MaxVisibleAgeMs=135, MaxOffAgeMs=110, ReserveMs=180;
+        const int ScopedMaxGapMs=190,ScopedMaxOnPhaseMs=440,ScopedMaxSampleAgeMs=120;
+        long off=-1, on=-1, lastVisible=-1;
+        bool paired;
+        internal void Observe(bool visible,long time)
+        {
+            if (!visible) { off=time; on=-1; lastVisible=-1; paired=false; return; }
+            if (off>=0 && on<0 && time>=off && time-off<=(sameWeChatSource ? 170 : MaxOffAgeMs))
+            { on=time; lastVisible=time; return; }
+            if (!sameWeChatSource || on<0) return;
+            // A full UI witness may take ~70–100 ms. Two distinct positive
+            // samples within the same recent observed bright phase are more
+            // useful than pretending its first sample is still current.
+            if (time<lastVisible || time-lastVisible>ScopedMaxGapMs || time-on>ScopedMaxOnPhaseMs)
+            { off=-1; on=-1; lastVisible=-1; paired=false; return; }
+            if (time-on>=MinVisibleMs) paired=true;
+            lastVisible=time;
+        }
+        internal bool HasTime(long time) => time>=0 && time<=budget-(sameWeChatSource ? 230 : ReserveMs);
+        internal bool Ready(long time,bool beforeSwap=false)
+        {
+            if (!sameWeChatSource) return HasTime(time) && on>=0 && time-on is >=MinVisibleMs and <=MaxVisibleAgeMs;
+            var deadline=beforeSwap ? budget-100 : budget-230;
+            return time>=0 && time<=deadline && on>=0 && paired && time-on<=ScopedMaxOnPhaseMs &&
+                time-lastVisible is >=0 and <=ScopedMaxSampleAgeMs;
+        }
+    }
+
+    string? Stage(uint before, nint owner, Func<bool> ready, DraftClipboardPermit? permit,
+        Func<bool>? irreversibleReady,Func<bool>? irreversibleFresh,Func<bool>? irreversibleDeadline)
     {
         if (!bus.Open()) return Busy;
         bool cleared = false, closed;
@@ -193,10 +238,13 @@ internal sealed class PreviewClipboard : IDisposable
             uint pngFormat=0;
             if (textDraft && formats.Length!=0 && owner==0) return Unsupported;
             if (textDraft && hasDib && !PermitStandaloneDib(formats,out pngFormat)) return Unsupported;
-            if (formats.Any(id=>!allowed.Contains(id)) ||
-                formats.Length!=0 && !formats.Contains(Unicode) && !hasDib) return Unsupported;
+            if (formats.Length!=0 && !formats.Contains(Unicode) && !hasDib) return Unsupported;
+            bool opaque=formats.Any(id=>!allowed.Contains(id));
+            if (opaque && permit?.Allows(bus,formats)!=true) return Unsupported;
             int left = allowed.Contains(2u) ? 32 * 1024 * 1024 : MaxBytes;
-            foreach (var id in formats)
+            // A recoverable clipboard always gets the normal all-format
+            // snapshot and restore. Never cherry-pick bytes from a private one.
+            foreach (var id in opaque ? Array.Empty<uint>() : formats)
             {
                 if(id==2)
                 {
@@ -217,8 +265,27 @@ internal sealed class PreviewClipboard : IDisposable
             // the original authorization, even if the new data looks similar.
             if (bus.Formats() is not { } current || !current.SequenceEqual(formats) ||
                 !ready() || bus.Owner != owner || bus.Sequence != before) return Cancel;
+            if (opaque && permit?.Allows(bus,formats)!=true) return Cancel;
+            // No file or test clipboard can grant itself this permission. If
+            // the measured pulse is not ready, release the lock and let the
+            // original attempt wait without touching the old payload.
+            if (opaque && irreversibleReady!=null)
+            {
+                if (!irreversibleReady()) return WaitForOpaquePulse;
+                // A setting change can occur while measuring the new caret.
+                // Recheck the exact original permit, then ensure its lookup
+                // didn't outlive the same caret pulse's remaining budget.
+                if (permit?.Allows(bus,formats)!=true || irreversibleFresh?.Invoke()!=true) return Cancel;
+            }
+            if (opaque && permit?.ScopedWeChat==true &&
+                (bus.Formats() is not { } finalFormats || !finalFormats.SequenceEqual(formats) ||
+                 !permit.Allows(bus,finalFormats) || irreversibleDeadline?.Invoke()!=true))
+            { DraftTrace.Mark(DraftEvent.ClipboardScopedRecheckDenied); return Cancel; }
+            if (bus.Owner != owner || bus.Sequence != before) return Cancel;
             if (!bus.Empty()) return Busy;
             cleared = true;
+            if (opaque) permit!.MarkDiscarded();
+            if (opaque && permit?.ScopedWeChat==true) DraftTrace.Mark(DraftEvent.ClipboardScopedSwap);
             if (bus.Owner != bus.Window || !temporary.Write(bus, false) ||
                 !temporary.Matches(bus, false) || bus.Sequence == 0 || bus.Sequence == before) return Busy;
             published = true;
@@ -261,6 +328,9 @@ internal sealed class PreviewClipboard : IDisposable
                     if (!StillOurs) return changed;
                     if (!temporary.Matches(bus, false) || !StillOurs) return RestoreIssue;
                     result = RestoreLocked() ? null : RestoreIssue;
+                    // Capture the sequence while still locked. Never let a new
+                    // copy arriving at CloseClipboard authorize the next part.
+                    if (result==null) restored=bus.Sequence;
                 }
                 finally { closed = bus.Close(); }
                 return closed ? result : RestoreIssue;
@@ -271,11 +341,16 @@ internal sealed class PreviewClipboard : IDisposable
     }
 
     internal static async Task<string?> Paste(string text, IDraftClipboard bus, Func<bool> safe, Func<bool> caret,
-        Func<bool> interrupted, Action paste, Func<int,Task> delay, Func<long> clock) =>
-        await PasteCore(lease=>lease.PrepareText(text),bus,safe,caret,interrupted,paste,delay,clock);
+        Func<bool> interrupted, Action paste, Func<int,Task> delay, Func<long> clock, DraftClipboardPermit? permit=null,
+        Action<string>? diagnostic=null,bool reacquiredCaret=false) =>
+        await PasteCore(lease=>lease.PrepareText(text),bus,safe,caret,interrupted,paste,delay,clock,permit:permit,
+            recheckRestorableTextBlink:true,diagnostic:diagnostic,reacquiredCaret:reacquiredCaret);
 
     static async Task<string?> PasteCore(Func<PreviewClipboard,bool> prepare, IDraftClipboard bus, Func<bool> safe, Func<bool> caret,
-        Func<bool> interrupted, Action paste, Func<int,Task> delay, Func<long> clock, bool recheckBlinkWhileStaged=false)
+        Func<bool> interrupted, Action paste, Func<int,Task> delay, Func<long> clock, bool recheckBlinkWhileStaged=false,
+        DraftClipboardPermit? permit=null, uint? expectedSequence=null,Action<uint>? rememberRestored=null,
+        bool recheckRestorableTextBlink=false,Action<string>? diagnostic=null,
+        Func<bool>? beforeDispatch=null,Action? accepted=null,bool reacquiredCaret=false)
     {
         nint window = bus.Window;
         if (window == 0 || Interlocked.CompareExchange(ref active, window, 0) != 0) return Busy;
@@ -285,16 +360,44 @@ internal sealed class PreviewClipboard : IDisposable
         try
         {
             long start = clock();
-            long budget=recheckBlinkWhileStaged ? 1600 : 850;
+            bool sameWeChatSource=permit?.ScopedWeChat==true;
+            long irreversibleBudget=recheckBlinkWhileStaged || sameWeChatSource ? 1600 : 850;
+            // Only an arrow that returned to its verified existing editor
+            // gets two blink windows for a fully restorable text transfer.
+            // Timing begins here, not at UI activation, release or native
+            // focus restoration. This does not change the opaque deadline.
+            long budget=reacquiredCaret && recheckRestorableTextBlink ? 1600 : irreversibleBudget;
+            if (reacquiredCaret && recheckRestorableTextBlink)
+                WeChatArrowTrace.Mark(sameWeChatSource ? ArrowStage.ClipReacquiredScopedBudget : ArrowStage.ClipReacquiredRestorableBudget);
+            bool awaitCaret=recheckBlinkWhileStaged || recheckRestorableTextBlink;
+            var pulse=permit!=null && (recheckRestorableTextBlink || sameWeChatSource) ?
+                new OpaqueCaretPulse(irreversibleBudget,sameWeChatSource) : null;
+#if DRAFT_QA_TRACE
+            bool? lastSample=null;
+#endif
             bool Current()
             {
-                if (interrupted()) { DraftTrace.Mark(DraftEvent.ClipboardInterrupted); return false; }
-                if (!safe()) { DraftTrace.Mark(DraftEvent.ClipboardSessionLost); return false; }
-                if (interrupted()) { DraftTrace.Mark(DraftEvent.ClipboardInterrupted); return false; }
+                if (interrupted()) { DraftTrace.Mark(DraftEvent.ClipboardInterrupted); diagnostic?.Invoke("ClipInputHeldBefore"); return false; }
+                if (!safe()) { DraftTrace.Mark(DraftEvent.ClipboardSessionLost); diagnostic?.Invoke("ClipSessionLost"); return false; }
+                if (interrupted()) { DraftTrace.Mark(DraftEvent.ClipboardInterrupted); diagnostic?.Invoke("ClipInputHeldAfter"); return false; }
                 var elapsed=clock()-start;
                 if (elapsed>=0 && elapsed<=budget) return true;
                 DraftTrace.Mark(DraftEvent.ClipboardBudgetExceeded);
+                diagnostic?.Invoke("ClipBudgetExceeded");
                 return false;
+            }
+            bool SampleCaret()
+            {
+                bool visible=caret();
+                pulse?.Observe(visible,clock()-start);
+#if DRAFT_QA_TRACE
+                if(sameWeChatSource && lastSample!=visible)
+                {
+                    DraftTrace.Mark(visible ? DraftEvent.ClipboardScopedActiveSample : DraftEvent.ClipboardScopedInactiveSample);
+                    lastSample=visible;
+                }
+#endif
+                return visible;
             }
             bool Ready()
             {
@@ -307,6 +410,7 @@ internal sealed class PreviewClipboard : IDisposable
             {
                 if (lease.StillOurs) return true;
                 DraftTrace.Mark(DraftEvent.ClipboardStagedChanged);
+                diagnostic?.Invoke("ClipStagedPacketChanged");
                 return false;
             }
             if (!Current()) { DraftTrace.Mark(DraftEvent.ClipboardPreflightLost); return Cancel; }
@@ -314,20 +418,66 @@ internal sealed class PreviewClipboard : IDisposable
             uint before = bus.Sequence;
             nint owner = bus.Owner;
             if (before == 0) return Busy;
+            if (expectedSequence.HasValue && expectedSequence!=before || permit!=null && !permit.Current(bus))
+                return Changed;
             for (int i = 0; i < 14; ++i)
             {
                 if (!Current()) { DraftTrace.Mark(DraftEvent.ClipboardPreflightLost); return Cancel; }
-                if (bus.Sequence != before || bus.Owner != owner) { DraftTrace.Mark(DraftEvent.ClipboardOwnerChanged); return Cancel; }
-                if (caret()) break;
+                if (bus.Sequence != before || bus.Owner != owner) { DraftTrace.Mark(DraftEvent.ClipboardOwnerChanged); diagnostic?.Invoke("ClipOwnerChanged"); return Cancel; }
+                if (SampleCaret()) break;
                 if (i == 13) { DraftTrace.Mark(DraftEvent.ClipboardCaretMissing); return "未看到微信消息输入框光标"; }
                 await delay(45);
             }
-            issue = lease.Stage(before, owner, recheckBlinkWhileStaged ? Current : Ready);
+            bool pulseAborted=false;
+            bool IrreversibleReady()
+            {
+                // Stage already checked Current() while locked immediately
+                // before this scoped sample, and IrreversibleFresh rechecks it
+                // afterwards. Avoid an extra capture that can eat the pulse.
+                if (sameWeChatSource)
+                {
+                    if(interrupted()) { pulseAborted=true; return false; }
+                    return SampleCaret() && pulse!.Ready(clock()-start,beforeSwap:true);
+                }
+                if (!Current()) { pulseAborted=true; return false; }
+                if (!SampleCaret() || !pulse!.Ready(clock()-start)) return false;
+                if (!Current()) { pulseAborted=true; return false; }
+                return pulse.Ready(clock()-start);
+            }
+            bool IrreversibleFresh()=>Current() && pulse!.Ready(clock()-start,beforeSwap:true);
+            bool IrreversibleDeadline()=>!interrupted() && pulse!.Ready(clock()-start,beforeSwap:true);
+            string? StageSamePacket()=>lease.Stage(before,owner,awaitCaret ? Current : Ready,permit,
+                pulse==null ? null : IrreversibleReady,pulse==null ? null : IrreversibleFresh,
+                pulse==null ? null : IrreversibleDeadline);
+            issue=StageSamePacket();
+            if (issue==WaitForOpaquePulse && pulse!=null)
+            {
+                if(sameWeChatSource) DraftTrace.Mark(DraftEvent.ClipboardScopedWaitingForPulse);
+                // Nothing was cleared. Wait outside the clipboard lock, on
+                // the existing deadline and original sequence/source only.
+                issue=NoOpaquePulse;
+                const int interval=35;
+                int samples=(int)(irreversibleBudget/interval)+1;
+                for(int i=0;i<samples;i++)
+                {
+                    if (pulseAborted || !Current() || !permit!.Current(bus)) { issue=Cancel; break; }
+                    if (!pulse.HasTime(clock()-start)) break;
+                    if (SampleCaret() && pulse.Ready(clock()-start))
+                    {
+                        var result=StageSamePacket();
+                        if (result!=WaitForOpaquePulse) { issue=result; break; }
+                        if (pulseAborted) { issue=Cancel; break; }
+                    }
+                    if (i+1<samples) await delay(interval);
+                }
+                if(sameWeChatSource && issue==NoOpaquePulse) DraftTrace.Mark(DraftEvent.ClipboardScopedPulseTimedOut);
+            }
+            if (issue==Cancel) diagnostic?.Invoke("ClipStageDenied");
             DraftTrace.Mark(issue==null ? DraftEvent.ClipboardStaged : issue==Unsupported ? DraftEvent.ClipboardUnsupported : DraftEvent.ClipboardStageDenied);
             if (issue == null)
             {
                 bool visible=false;
-                if (recheckBlinkWhileStaged)
+                if (awaitCaret)
                 {
                     // An insertion point can blink off between the first
                     // witness and the clipboard swap. Wait on the same staged
@@ -336,17 +486,31 @@ internal sealed class PreviewClipboard : IDisposable
                     for(int i=0;i<14 && Current() && SamePacket();i++)
                     {
                         if(caret()){visible=true;break;}
-                        if(i==13) { DraftTrace.Mark(DraftEvent.ClipboardCaretMissing); break; }
+                        if(i==13) { DraftTrace.Mark(DraftEvent.ClipboardCaretMissing); diagnostic?.Invoke("ClipStagedCaretMissing"); break; }
                         await delay(45);
                     }
                 }
-                if (!(recheckBlinkWhileStaged ? visible && Current() : Ready()) || !SamePacket())
+                bool ready=awaitCaret ? visible && Current() : Ready();
+                // An onset authorizes the swap, not the paste. Immediately
+                // before dispatch, require a new visible caret on the same
+                // focused editor; no cached pulse or fallback injection.
+                if (ready && pulse!=null && permit?.Discarded==true)
+                    ready=caret() && Current() && clock()-start<=irreversibleBudget;
+                // A synchronous observer may only narrow the existing route.
+                // It cannot grant dispatch or replace the clipboard/owner check.
+                if (ready && beforeDispatch!=null)
+                    ready=beforeDispatch() && Current();
+                if (!ready || !SamePacket())
                 { DraftTrace.Mark(DraftEvent.ClipboardDispatchDenied); issue = Cancel; }
                 else
                 {
                     DraftTrace.Mark(DraftEvent.ClipboardDispatch);
                     dispatched = true;
-                    try { paste(); }
+                    try
+                    {
+                        paste();
+                        accepted?.Invoke();
+                    }
                     finally { await delay(450); } // also allow a partial OS batch to settle
                     if (!safe()) issue = WeChatQaClipboard.UnknownInput;
                 }
@@ -361,6 +525,14 @@ internal sealed class PreviewClipboard : IDisposable
             { issue = RestoreIssue; }
             finally { Interlocked.Exchange(ref active, 0); }
         }
-        return issue;
+        if (issue==null && rememberRestored!=null)
+        {
+            if (lease.restored==0 || bus.Owner!=window || bus.Sequence!=lease.restored)
+                return ChangedAfterPaste;
+            rememberRestored(lease.restored);
+        }
+        return issue==RestoreIssue && permit?.Discarded==true
+            ? (permit.ScopedWeChat && !dispatched ? CleanupIssueNotDispatched : CleanupIssue)
+            : issue;
     }
 }

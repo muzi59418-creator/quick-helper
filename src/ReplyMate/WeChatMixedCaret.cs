@@ -9,14 +9,22 @@ internal sealed partial class WeChatDraftQa
 {
     // After a paste, a real inline image can move the insertion point and
     // increase its height beyond the narrow starting caret witness box.
-    bool MixedContinuationCaret(nint editor)
+    bool MixedContinuationCaret(nint editor,bool ordinaryArrow=false,Point? nearPress=null)
     {
         if (editor==0 || EditorOwner()!=editor || !SameHeader()) return false;
         int y=590+composerOffset;
-        var area=new Rectangle(310,y,rect.Width-339,Math.Min(176,rect.Height-y-65));
-        return area.Width is >=300 and <=WeChatMixedCaret.MaxBand && area.Height>=64 && OwnPane(area) &&
-            Capture(area.X,area.Y,area.Width,area.Height,WeChatMixedCaret.HasVisibleCaret,false) &&
-            Current() && EditorOwner()==editor;
+        var area=new Rectangle(ordinaryArrow?305:310,y,rect.Width-339,Math.Min(176,rect.Height-y-65));
+        if (area.Width is <300 or >WeChatMixedCaret.MaxBand || area.Height<64 || !OwnPane(area)) return false;
+        bool found=Capture(area.X,area.Y,area.Width,area.Height,WeChatMixedCaret.HasVisibleCaret,false);
+        if (!found && nearPress is {} hint &&
+            WeChatMixedCaret.NearPressArea(area,hint.X,hint.Y) is {} near && OwnPane(near))
+        {
+            // Same bounded/unique caret test. A recent physical click in the
+            // owned pane can resolve unrelated green shapes elsewhere, but
+            // never turns a pointer into focus or changes existing content.
+            found=Capture(near.X,near.Y,near.Width,near.Height,WeChatMixedCaret.HasVisibleCaret,false);
+        }
+        return found && Current() && EditorOwner()==editor;
     }
 }
 
@@ -24,6 +32,12 @@ internal static class WeChatMixedCaret
 {
     // The verified control, not the old 805px window, bounds continuations.
     internal const int MaxBand=WeChatComposerLayout.MaxFrameWidth-339;
+    internal static Rectangle? NearPressArea(Rectangle owned,int x,int y)
+    {
+        if (!owned.Contains(x,y)) return null;
+        var clip=Rectangle.Intersect(owned,new Rectangle(x-45,y-25,91,51));
+        return clip.Width>=32 && clip.Height>=32 ? clip : null;
+    }
     internal static bool HasVisibleCaret(Bitmap image)
     {
         int width=image.Width,height=image.Height;

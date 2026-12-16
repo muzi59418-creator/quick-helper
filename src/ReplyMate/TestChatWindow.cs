@@ -25,27 +25,58 @@ public sealed class TestChatWindow : AppDialog
     internal long InputRevision { get; private set; }
     internal bool EmptyComposer => input.Text.Length == 0 && !HasPendingAttachments;
 
-    // The local fixture owns its editor. Exercise the same checked delivery workflow
-    // without touching the OS clipboard, reactivating a window or simulating Enter.
-    internal Task<bool> SendLocalText(string text, Func<bool> current, Func<bool> focused)
+    readonly string instance = Guid.NewGuid().ToString("N");
+
+    // Both entry points use the shared staging transaction. It never sends
+    // keyboard input, writes the OS clipboard, or reactivates a window.
+    internal async Task<bool> SendLocalText(TargetWindow target,string text,Func<bool> current,Func<bool> focused)
     {
-        return DeliveryWorkflow.Execute(new DeliveryPort {
-            Available = current, CanActivateTarget = focused, Foreground = focused,
-            ActivateTarget = () => Task.CompletedTask, Delay = _ => Task.CompletedTask,
-            InputFocused = () => Task.FromResult(focused()),
-            PrepareClipboard = () => Task.CompletedTask, VerifyClipboard = () => { },
-            ReadDraft = () => Task.FromResult<string?>(input.Text),
-            HasPendingAttachments = () => HasPendingAttachments,
-            PasteAtEnd = () => {
-                if (!current() || !focused() || !EmptyComposer)
-                    throw new InvalidOperationException("输入框发生变化，未填入、未发送。");
-                input.Text = text;
-            },
-            Send = () => {
-                if (!current() || !focused()) throw new InvalidOperationException("输入框焦点已变化，未发送。");
-                SendExactDraft(text);
-            }
-        },text,true);
+        var port=new OwnedPort(this,focused);
+        var initial=port.Inspect(target);
+        var outcome=initial==null ? ComposeDispatch.NotSent :
+            await ComposeTransactions.Send(port,target,initial,text,current);
+        if (outcome==ComposeDispatch.Unknown)
+            throw new InvalidOperationException("未能核对本地发送结果，请检查测试窗口，勿重复点击。");
+        if (outcome!=ComposeDispatch.Accepted)
+            throw new InvalidOperationException("输入框状态已变化，未发送。请检查草稿。");
+        return true;
+    }
+
+    internal async Task<bool> PrefillLocalText(TargetWindow target,string text,Func<bool> current,Func<bool> focused)
+    {
+        var port=new OwnedPort(this,focused);
+        var initial=port.Inspect(target);
+        return initial!=null && await ComposeTransactions.Prefill(port,target,initial,text,current,emptyOnly:false)!=null;
+    }
+
+    sealed class OwnedPort(TestChatWindow owner,Func<bool> focused) : IComposePort
+    {
+        public ComposeSnapshot? Inspect(TargetWindow target)
+        {
+            if (!ReferenceEquals(DesktopLink.LocalChat(target),owner)) return null;
+            var id=new ComposeIdentity("local",owner.instance,"composer");
+            return new(id,target.Handle,target.ProcessId,owner.InputRevision,true,focused(),true,owner.input.Text,
+                owner.files.Count,ComposeEvidence.AuthoritativeEditor);
+        }
+
+        public Task<ComposeSnapshot?> PrefillIfCurrent(TargetWindow target,ComposeSnapshot initial,string text,Func<bool> current)
+        {
+            if (!current() || Inspect(target)!=initial || !initial.Ready(target))
+                return Task.FromResult<ComposeSnapshot?>(null);
+            owner.input.Text=initial.Draft+text;
+            var staged=Inspect(target);
+            return Task.FromResult(staged!=null && staged.Revision==initial.Revision+1 && current() ? staged : null);
+        }
+
+        public Task<ComposeReceipt> SubmitIfCurrent(TargetWindow target,ComposeSnapshot staged,Guid operation,Func<bool> current)
+        {
+            if (!current() || Inspect(target)!=staged || !staged.Ready(target))
+                return Task.FromResult(new ComposeReceipt(operation,staged.Identity,ComposeDispatch.NotSent));
+            var before=owner.count;
+            owner.SendExactDraft(staged.Draft);
+            return Task.FromResult(new ComposeReceipt(operation,staged.Identity,
+                owner.count==before+1 ? ComposeDispatch.Accepted : ComposeDispatch.Unknown));
+        }
     }
 
     internal void SendExactDraft(string? expectedText)
@@ -91,14 +122,15 @@ public sealed class TestChatWindow : AppDialog
                 var paths = raw switch { string[] array => array, StringCollection collection => collection.Cast<string>().ToArray(), _ => Array.Empty<string>() };
                 if (paths.Length > 0) { AcceptFiles(paths); e.CancelCommand(); }
             }
-            else if (e.DataObject.GetDataPresent(DataFormats.Bitmap)) { files.Add("剪贴板图片"); attachment.Text = "已填入图片"; e.CancelCommand(); }
+            else if (e.DataObject.GetDataPresent(DataFormats.Bitmap)) { files.Add("剪贴板图片"); InputRevision++; attachment.Text = "已填入图片"; e.CancelCommand(); }
         });
         AllowDrop = true; DragOver += (_, e) => { e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; };
-        Drop += (_, e) => { if (e.Data.GetData(DataFormats.FileDrop) is string[] paths) { files.AddRange(paths); attachment.Text = "已拖入附件：" + string.Join("、",files.Select(System.IO.Path.GetFileName)); } };
+        Drop += (_, e) => { if (e.Data.GetData(DataFormats.FileDrop) is string[] paths) { files.AddRange(paths); InputRevision++; attachment.Text = "已拖入附件：" + string.Join("、",files.Select(System.IO.Path.GetFileName)); } };
     }
     void AcceptFiles(IEnumerable<string> paths)
     {
         files.AddRange(paths);
+        InputRevision++;
         attachment.Text = "已填入附件：" + string.Join("、",files.Select(System.IO.Path.GetFileName));
     }
     void Send()

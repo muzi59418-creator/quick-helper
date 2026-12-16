@@ -316,7 +316,17 @@ public partial class MainWindow
             }
             menu.IsOpen=true; return;
         }
-        await CopySelected();
+        await GuardAsync(async()=>{
+            if (entry.DeletedAt!=null || !store.Data.Entries.Contains(entry)) return;
+            var text=entry.PlainText;
+            if (text.Length==0) { Status("这条话术没有文字可复制。"); return; }
+            // Use the actual right-click row; no WPF/OLE IDataObject wrappers
+            // on this deliberate pure-text copy. Mixed/attachments are above.
+            var issue=await OwnPlainTextClipboard.Write(text,new WinDraftClipboard(handle),
+                ()=>!modal && !PreviewClipboard.Active(handle) && store.Data.Entries.Contains(entry) &&
+                    OwnPlainTextClipboard.SourceStillMatches(entry,text));
+            Status(issue ?? RecordCompletedUse(store,entry.Id,"文字已复制，可以粘贴到聊天框。"));
+        });
     }
     void EditEntryShortcut(Entry entry)
     {

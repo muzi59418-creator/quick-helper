@@ -497,11 +497,14 @@ public sealed class EntryEditor : AppDialog
     {
         body.Document.Blocks.Clear(); files.Clear();
         var count = 0;
+        Paragraph? paragraph = null;
         originalBody = draft.Parts.Where(p=>p.Kind!="file").ToList();
         foreach (var p in draft.Parts)
         {
             if (p.Kind == "file") { files.Add((p,count)); continue; }
-            var paragraph = BodyParagraph(); body.Document.Blocks.Add(paragraph);
+            int countWithBreaks=paragraph==null ? 1 : p.ParagraphsBefore;
+            for (int j=0;j<countWithBreaks;j++) { paragraph=BodyParagraph(); body.Document.Blocks.Add(paragraph); }
+            if (paragraph==null) continue;
             if (p.Kind == "image") paragraph.Inlines.Add(new InlineUIContainer(ImageElement(p)));
             else paragraph.Inlines.Add(new Run(p.Text));
             count++;
@@ -516,9 +519,14 @@ public sealed class EntryEditor : AppDialog
     {
         var result = new List<ContentPart>();
         var text = new StringBuilder();
+        int nextBoundary = 0;
         void Flush()
         {
-            if (text.Length != 0) result.Add(new ContentPart { Text = text.ToString() });
+            if (text.Length != 0)
+            {
+                result.Add(new ContentPart { Text = text.ToString(), ParagraphBreaksBefore=result.Count==0 ? null : nextBoundary });
+                nextBoundary=0;
+            }
             text.Clear();
         }
         void ReadInlines(InlineCollection children)
@@ -530,17 +538,34 @@ public sealed class EntryEditor : AppDialog
                     case LineBreak: text.Append('\n'); break;
                     case Span span: ReadInlines(span.Inlines); break;
                     case InlineUIContainer { Child: FrameworkElement { Tag: ContentPart p } }:
-                        Flush(); result.Add(p); break;
+                        Flush();
+                        result.Add(new ContentPart {Kind=p.Kind,Asset=p.Asset,Name=p.Name,
+                            Text=p.Text,ParagraphBreaksBefore=result.Count==0 ? null : nextBoundary});
+                        nextBoundary=0;
+                        break;
                 }
         }
-        bool previousTextBlock = false;
+        int previousBlock=-1,currentBlock=0;
         foreach (var block in body.Document.Blocks.OfType<Paragraph>())
         {
-            bool imageOnly = block.Inlines.Count == 1 && block.Inlines.FirstInline is InlineUIContainer;
-            if (previousTextBlock && !imageOnly) text.Append('\n');
-            ReadInlines(block.Inlines);
-            previousTextBlock = !imageOnly && block.Inlines.LastInline is not InlineUIContainer;
+            int before=currentBlock++;
+            if (block.Inlines.Any(inline=>inline is not Run r || r.Text.Length!=0))
+            {
+                int breaks=previousBlock<0 ? before : before-previousBlock;
+                // Retain existing prose-only line encoding. At a paragraph
+                // boundary involving an image, explicitly record its layout.
+                if (text.Length!=0 && block.Inlines.FirstInline is not InlineUIContainer)
+                    text.Append('\n',breaks);
+                else if (breaks>0)
+                {
+                    Flush();
+                    nextBoundary=breaks;
+                }
+                ReadInlines(block.Inlines);
+                previousBlock=before;
+            }
         }
+        if (previousBlock>=0 && text.Length!=0) text.Append('\n',currentBlock-previousBlock-1);
         Flush();
         return result;
     }
@@ -698,7 +723,7 @@ public sealed class CategoryDialog : AppDialog
 }
 public sealed class SettingsDialog : AppDialog
 {
-    public SettingsDialog(LibraryStore store, Action? importText = null, Action? exportText = null, Action? backup = null, Action? restore = null, string initialPage = "常用设置", Action? downloadTemplate = null) : base(store.Data.Settings.Theme)
+    public SettingsDialog(LibraryStore store, Action? importText = null, Action? exportText = null, Action? backup = null, Action? restore = null, string initialPage = "常用设置", Action? downloadTemplate = null, bool personalWeChatDrafts = false) : base(store.Data.Settings.Theme)
     {
         Title = "设置"; Width = 588; Height = 594; MinWidth = 530; MinHeight = 440;
         WindowStartupLocation = WindowStartupLocation.CenterOwner; WindowStyle = WindowStyle.None;
@@ -773,7 +798,37 @@ public sealed class SettingsDialog : AppDialog
         Field(common,"双击话术时",click);
         var send=new CheckBox { Content="开启直接发送（仅限已验收的本地测试会话）", IsChecked=s.DirectSend, Margin=new Thickness(4,14,4,4) };
         common.Children.Add(send);
-        common.Children.Add(Ui.Label("微信：选择“填入聊天框（不发送）”并开启微信吸附。先点微信输入框，双击话术只填入草稿，不发送。左箭头只用于受支持的直接发送，不会改为填入。"));
+        bool verifiedWeChatAvailable=FileHelperGuard.VerifiedWindowsEndpoint!=null;
+        var weChatSend=new CheckBox { Content="允许左箭头直接发送纯文字到已核对的当前微信会话",
+            IsChecked=verifiedWeChatAvailable && s.AllowVerifiedWeChatDirectSend, Margin=new Thickness(4,14,4,4) };
+        if (verifiedWeChatAvailable) common.Children.Add(weChatSend);
+        string[] arrowShortcuts={"off","enter","ctrl-enter"};
+        int shortcutIndex=Array.IndexOf(arrowShortcuts,s.WeChatArrowShortcut);
+        var arrowShortcut=new ComboBox { ItemsSource=new[]{"关闭（未设置）","Enter（回车）","Ctrl+Enter"},
+            SelectedIndex=Math.Max(0,shortcutIndex) };
+        bool arrowCopyBefore=personalWeChatDrafts && DraftClipboardConsent.WeChatArrowCopyToken()!=null;
+        var arrowCopy=new CheckBox { Content="允许微信左箭头替换已识别的微信复制内容", IsChecked=arrowCopyBefore,
+            Margin=new Thickness(4,14,4,4) };
+        if (personalWeChatDrafts)
+        {
+            Field(common,"微信左箭头发送快捷键",arrowShortcut);
+            common.Children.Add(Ui.Label("和微信「设置 → 快捷键 → 发送消息」选成一样。双击只按上方所选方式操作；单击左箭头会填写并发送整个当前微信输入框，包括已有草稿和附件。"));
+            common.Children.Add(arrowCopy);
+            common.Children.Add(Ui.Label("默认保护原剪贴板。此项只允许丢弃当前微信复制的特定内容，不影响双击的独立设置。"));
+        }
+        bool enabledBefore=personalWeChatDrafts && DraftClipboardConsent.Enabled();
+        bool weChatBefore=personalWeChatDrafts && DraftClipboardConsent.WeChatCopyEnabled();
+        var replaceWeChat=new CheckBox { Content="仅个人微信：允许替换来自该程序的剪贴板内容", IsChecked=weChatBefore,
+            Margin=new Thickness(4,14,4,4) };
+        var replace=new CheckBox { Content="剪贴板兼容：允许丢弃无法备份的纯文字副本", IsChecked=enabledBefore,
+            Margin=new Thickness(4,14,4,4) };
+        if (personalWeChatDrafts)
+        {
+            common.Children.Add(replace);
+            common.Children.Add(Ui.Label("默认保护剪贴板。开启后，仅可确认是纯文字的格式允许替换。未知格式、图片、文件不会被丢弃。仅当前用户和此安装生效。"));
+            common.Children.Add(replaceWeChat);
+            common.Children.Add(Ui.Label("只用于双击填入纯文字话术。能核对到同一微信程序复制的特定格式时，旧内容可能永久丢失，不会发送消息。默认关闭。"));
+        }
         var ui=Page("界面设置");
         var theme=new ComboBox { ItemsSource=Preferences.Themes, SelectedValuePath=nameof(ThemeOption.Id),
             ItemTemplate=(DataTemplate)FindResource("ThemePickerItem"), SelectedValue=Preferences.NormalizeTheme(s.Theme) };
@@ -853,7 +908,24 @@ public sealed class SettingsDialog : AppDialog
                 if(!DesktopLink.ParseHotkey(toggle.Text,out var tm,out var tk) || !DesktopLink.ParseHotkey(search.Text,out var sm,out var sk))
                 { ShowPage("快捷键"); throw new InvalidOperationException("快捷键格式不正确。"); }
                 if(tm==sm && tk==sk) { ShowPage("快捷键"); throw new InvalidOperationException("两个快捷键不能相同。"); }
+                bool enableReplacement=personalWeChatDrafts && replace.IsChecked==true;
+                if (!DraftClipboardConsent.ConfirmChange(enabledBefore,enableReplacement,()=>
+                    ThemedPrompt.Confirm(this,"此后双击填入个人微信草稿时，若旧剪贴板是可确认的纯文字格式，但无法完整备份，旧内容会丢失，即使填入失败也无法恢复。可备份的内容仍会还原；无法确认的格式仍会保留。\n\n只对当前 Windows 用户和此安装生效，可在常用设置中关闭。",
+                        "允许丢弃旧剪贴板？","允许并保存")))
+                { replace.IsChecked=false; ShowPage("常用设置"); return false; }
+                bool enableWeChatCopy=personalWeChatDrafts && replaceWeChat.IsChecked==true;
+                if (!DraftClipboardConsent.ConfirmChange(weChatBefore,enableWeChatCopy,()=>
+                    ThemedPrompt.Confirm(this,"只在双击纯文字话术时生效。仅当旧剪贴板来自当前已核对的个人微信程序，且格式与实测的复制方式完全一致，才允许覆盖。微信旧内容无法备份，即使填入失败也无法找回。\n\n只对当前 Windows 用户及此安装生效，不会发送消息，可随时在常用设置中关闭。",
+                        "允许替换微信剪贴板内容？","允许并保存")))
+                { replaceWeChat.IsChecked=false; ShowPage("常用设置"); return false; }
+                bool enableArrowCopy=personalWeChatDrafts && arrowCopy.IsChecked==true;
+                if (!DraftClipboardConsent.ConfirmChange(arrowCopyBefore,enableArrowCopy,()=>
+                    ThemedPrompt.Confirm(this,"仅在点击微信话术左箭头时允许替换当前这个微信程序复制且无法备份的特定剪贴板内容。旧内容可能丢失，即使发送失败也无法找回。此开关与双击分开，只对当前 Windows 用户及此安装生效。",
+                        "允许左箭头替换微信剪贴板？","允许并保存")))
+                { arrowCopy.IsChecked=false; ShowPage("常用设置"); return false; }
                 store.Change(d=>{
+                    if (personalWeChatDrafts) d.Settings.WeChatArrowShortcut=
+                        arrowShortcut.SelectedIndex>=0 ? arrowShortcuts[arrowShortcut.SelectedIndex] : "off";
                     d.Settings.Side=side.SelectedIndex==0 ? "right" : "left";
                     DockOptions.Save(d.Settings,follow,wechat,wecom,ding);
                     d.Settings.ShowSearchBox=showSearch.IsChecked==true;
@@ -865,10 +937,14 @@ public sealed class SettingsDialog : AppDialog
                     }
                     if (theme.SelectedItem is ThemeOption option) d.Settings.Theme=option.Id;
                     d.Settings.DirectSend=send.IsChecked==true;
-                    d.Settings.SendToWeChatSelf=false; // The live arrow is exclusively a draft action.
+                    d.Settings.SendToWeChatSelf=false;
+                    d.Settings.AllowVerifiedWeChatDirectSend=verifiedWeChatAvailable && weChatSend.IsChecked==true;
                     d.Settings.DoubleClickAction=click.SelectedIndex>=0 ? clickValues[click.SelectedIndex] : "preview";
                     d.Settings.ToggleHotkey=toggle.Text; d.Settings.SearchHotkey=search.Text;
                 });
+                if (enabledBefore!=enableReplacement) DraftClipboardConsent.Save(enableReplacement);
+                if (weChatBefore!=enableWeChatCopy) DraftClipboardConsent.Save(enableWeChatCopy,allowSameWeChatSession:true);
+                if (arrowCopyBefore!=enableArrowCopy) DraftClipboardConsent.Save(enableArrowCopy,allowSameWeChatSession:true,explicitArrow:true);
                 return true;
             }
             catch(Exception ex){ Ui.Error(this,ex); return false; }

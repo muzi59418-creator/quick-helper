@@ -125,8 +125,11 @@ internal static class QuickSendChecks
             void Hover(Border arrow, bool available, string reason)
             {
                 arrow.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,1) { RoutedEvent = Mouse.MouseEnterEvent });
-                Require(arrow.Cursor == (available ? Cursors.Hand : Cursors.No) && arrow.Opacity == (available ? 1 : 0.5)
+                Require(arrow.Cursor == (available ? Cursors.Hand : Cursors.No)
+                    && arrow.Child is System.Windows.Shapes.Path glyph && glyph.IsEnabled == available
+                    && !glyph.IsHitTestVisible && glyph.StrokeThickness == (available ? 1.9 : 1.5)
                     && arrow.IsHitTestVisible && !arrow.Focusable && arrow.ToolTip is string tip && tip.Contains(reason)
+                    && !tip.Contains("左箭头只填入") && ToolTipService.GetIsEnabled(arrow)
                     && AutomationProperties.GetHelpText(arrow) == tip
                     && AutomationProperties.GetName(arrow) == (available ? "直发到本地测试会话" : "直发不可用"),
                     "悬停提示、可见状态或辅助名称与当前能力不一致：" + reason);
@@ -143,12 +146,32 @@ internal static class QuickSendChecks
             foreach (var name in new[] { "微信", "企业微信", "钉钉" })
             {
                 target = local with { AppName=name, ProcessName="Weixin", Title="文件传输助手" };
-                Hover(main,false,"不支持" + name + "直发");
+                Hover(main,false,name + "直发不可用");
+                Require(gesture.Begin(main,entry,1) == (string)main.ToolTip &&
+                    gesture.Release(main,entry).GetAwaiter().GetResult() == null,
+                    "点击与悬停的直发能力或提示不一致。");
+            }
+            // Local and self-helper flags remain set: neither a familiar title nor a
+            // previously active local arrow may authorize a newly selected chat.
+            foreach (var title in new[]{"测试群","文件传输助手","其他会话"})
+            {
+                target = local;
+                Hover(main,true,"本地测试会话");
+                Require(gesture.Begin(main,entry,1) == null,"合成本地箭头未就绪。");
+                target = local with { AppName="微信", ProcessName="Weixin", Title=title };
+                bool stopped;
+                try { stopped = gesture.Release(main,entry).GetAwaiter().GetResult() == null; }
+                catch (InvalidOperationException) { stopped = true; }
+                Hover(main,false,"微信直发不可用");
+                Require(stopped && gesture.Begin(main,entry,1) == FileHelperGuard.Unavailable &&
+                    gesture.Release(main,entry).GetAwaiter().GetResult() == null && chat.EmptyComposer &&
+                    ((DockPanel)chat.Content).Children.OfType<ListBox>().Single().Items.Count == 0,
+                    "切换到外部同名聊天不可沿用本地直发状态。");
             }
             target = local with { AppName="微信", ProcessName="Weixin", Title="文件传输助手" };
             window.SearchBox.Text = entry.Title;
             var result = FirstArrow(window.SearchResultsList);
-            Hover(result,false,"不支持微信直发");
+            Hover(result,false,"微信直发不可用");
             var previous = window.SearchResultsList.SelectedItem;
             foreach (var routed in new[] { Mouse.PreviewMouseDownEvent, Mouse.PreviewMouseUpEvent })
             {
@@ -156,10 +179,11 @@ internal static class QuickSendChecks
                 result.RaiseEvent(e);
                 Require(e.Handled,"搜索结果的不可用箭头不应穿透到话术。");
             }
-            Require(window.NoticeText.Text == FileHelperGuard.Unavailable && entry.UsedAt == null
+            Require(window.NoticeText.Text == FileHelperGuard.Unavailable && !ToolTipService.GetIsEnabled(result) && entry.UsedAt == null
                 && ReferenceEquals(previous,window.SearchResultsList.SelectedItem) && chat.EmptyComposer
                 && ((DockPanel)chat.Content).Children.OfType<ListBox>().Single().Items.Count == 0,
                 "搜索结果误发送、写入草稿、更改选中行或未提示原因。");
+            result.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,1) { RoutedEvent = Mouse.MouseLeaveEvent });
             target = local;
             Hover(result,true,"本地测试会话");
         }
@@ -212,7 +236,8 @@ internal static class QuickSendChecks
                 var row=(ListBoxItem)window.ActiveEntryList.ItemContainerGenerator.ContainerFromItem(entry);
                 var arrow=Walk(row).OfType<Border>().Single(b=>b.Name=="QuickSendArrow");
                 arrow.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,1) { RoutedEvent=Mouse.MouseEnterEvent });
-                Require(arrow.Cursor==Cursors.No && arrow.ToolTip is string tip && tip.Contains("不支持")
+                Require(arrow.Cursor==Cursors.No && arrow.ToolTip is string tip && tip==FileHelperGuard.Unavailable
+                    && arrow.Child is System.Windows.Shapes.Path { IsEnabled: false, IsHitTestVisible: false }
                     && AutomationProperties.GetName(arrow)=="直发不可用","未验收的微信箭头必须明确不可发送。");
                 return arrow;
             }

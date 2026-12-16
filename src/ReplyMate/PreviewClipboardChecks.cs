@@ -18,18 +18,27 @@ internal static class PreviewClipboardChecks
     static readonly string[] Names = { "ExcludeClipboardContentFromMonitorProcessing", "CanIncludeInClipboardHistory",
         "CanUploadToCloudClipboard", "HTML Format", "Rich Text Format", "UniformResourceLocatorW", "UniformResourceLocator", "PNG" };
 
-    sealed class Fake : IDraftClipboard
+    internal sealed class Fake : IDraftClipboard
     {
+        readonly Guid testVersion=Guid.NewGuid();
+        internal readonly Dictionary<uint,string> RegisteredNames=new();
         public nint Window => 7;
         public nint Owner { get; set; } = 11;
+        internal nint? OwnerAfterClear;
+        internal int OwnerProcess=101;
+        public int ProcessOf(nint owner) => owner!=0 && owner==Owner ? OwnerProcess : 0;
         public uint Sequence { get; set; } = 10;
         public uint Register(string name) => (uint)(0xc000 + Array.IndexOf(Names,name));
+        public string? RegisteredName(uint format) => RegisteredNames.GetValueOrDefault(format)
+            ?? (format>=0xc000 && (format-0xc000)<Names.Length ? Names[format-0xc000] : null);
+        internal DraftClipboardPermit? Permit(Func<bool>? enabled=null) =>
+            DraftClipboardPermit.Capture(this,()=>enabled?.Invoke()!=false ? testVersion : null);
         public readonly Dictionary<uint,byte[]> Values = new();
         internal int Clears, Pasted, Opens, Reads;
         internal long Time;
         internal bool Locked, Fault, Stop, InFocus = true;
         internal Func<bool> VisibleCaret = () => true;
-        internal Action? BeforeOpen, OnRead, AfterClose, OnWait, OnPaste;
+        internal Action? BeforeOpen, OnRead, AfterClose, OnWait, OnPaste, OnFormats, OnSafetyCheck;
         internal Func<uint,bool>? Reject;
         internal int BusyUntil;
         internal Fake(bool rich = true)
@@ -63,7 +72,7 @@ internal static class PreviewClipboardChecks
             AfterClose?.Invoke();
             return true;
         }
-        public uint[] Formats() { Check(Locked); return Values.Keys.ToArray(); }
+        public uint[] Formats() { Check(Locked); OnFormats?.Invoke(); return Values.Keys.ToArray(); }
         public byte[]? Read(uint id, int limit)
         {
             Check(Locked);
@@ -71,7 +80,7 @@ internal static class PreviewClipboardChecks
             OnRead?.Invoke();
             return !Fault && Values.TryGetValue(id, out var data) && data.Length <= limit ? data.ToArray() : null;
         }
-        public bool Empty() { Check(Locked); Values.Clear(); ++Clears; ++Sequence; Owner = Window; return true; }
+        public bool Empty() { Check(Locked); Values.Clear(); ++Clears; ++Sequence; Owner = OwnerAfterClear ?? Window; return true; }
         [DllImport("kernel32.dll")] static extern nint GlobalFree(nint h);
         public bool Put(uint id, nint block)
         {
@@ -91,9 +100,10 @@ internal static class PreviewClipboardChecks
             if (!sameOwner) Owner = 47;
             Sequence++;
         }
-        internal string? Run(string sample = Sample)
+        internal string? Run(string sample = Sample,DraftClipboardPermit? permit=null,bool reacquiredCaret=false)
         {
-            string? issue = PreviewClipboard.Paste(sample, this, () => InFocus, () => VisibleCaret(), () => Stop,
+            string? issue = PreviewClipboard.Paste(sample, this,
+                () => { OnSafetyCheck?.Invoke(); return InFocus; }, () => VisibleCaret(), () => Stop,
                 () =>
                 {
                     Check(!Locked && PreviewClipboard.Active(Window));
@@ -105,9 +115,122 @@ internal static class PreviewClipboardChecks
                     OnPaste?.Invoke();
                 },
                 ms => { Check(!Locked); Time += ms; OnWait?.Invoke(); return Task.CompletedTask; },
-                () => Time).GetAwaiter().GetResult();
+                () => Time,permit,reacquiredCaret:reacquiredCaret).GetAwaiter().GetResult();
             Check(!Locked && !PreviewClipboard.Active(Window));
             return issue;
+        }
+    }
+
+    internal static void ReacquiredCaretBudget()
+    {
+        foreach(bool recovered in new[]{false,true})
+        {
+            var f=new Fake();
+            var original=f.Snapshot();
+            // First visible caret is at pre-stage. The following blink goes
+            // dark through the original deadline, then reappears on the same
+            // editor. Original policy must still decline. Valid returned
+            // editor may dispatch once and restore every clipboard format.
+            f.VisibleCaret=()=>f.Time is >=540 and <580 && f.Clears==0 || f.Time>=1000;
+            var result=f.Run(reacquiredCaret:recovered);
+            Check((result==null)==recovered && f.Pasted==(recovered ? 1 : 0) && f.Same(original));
+        }
+        var altered=new Fake();
+        var saved=altered.Snapshot();
+        altered.VisibleCaret=()=>altered.Time is >=540 and <580 && altered.Clears==0 || altered.Time>=1000;
+        altered.OnWait=()=>{ if(altered.Time>=850) altered.InFocus=false; };
+        Check(altered.Run(reacquiredCaret:true)!=null && altered.Pasted==0 && altered.Same(saved));
+
+        var opaque=new Fake(false);
+        const uint plainAlias=0xc810;
+        opaque.RegisteredNames[plainAlias]="text/plain";
+        opaque.Values[plainAlias]=U("不可恢复的旧副本");
+        var originalOpaque=opaque.Snapshot();
+        opaque.VisibleCaret=()=>opaque.Time>=590;
+        Check(opaque.Run(permit:opaque.Permit(),reacquiredCaret:true)!=null &&
+            opaque.Pasted==0 && opaque.Clears==0 && opaque.Same(originalOpaque));
+    }
+
+    internal static void OwnPureTextCopy()
+    {
+        const string source=" 合成🐑\r\nhttps://example.invalid/x?a=1&b=2\r尾行  \n";
+        var f=new Fake(); // Opaque original: explicit user Copy may replace it, without reading it.
+        string? Copy(Fake bus,string text=source,Func<bool>? still=null,Func<int,Task>? delay=null,Func<byte[],DraftBlock?>? prepare=null) =>
+            OwnPlainTextClipboard.Write(text,bus,still ?? (()=>true),delay ?? (_=>Task.CompletedTask),prepare).GetAwaiter().GetResult();
+        var expected=U(" 合成🐑\r\nhttps://example.invalid/x?a=1&b=2\r\n尾行  \r\n");
+        Check(Copy(f)==null && f.Reads==0 && f.Clears==1 && f.Opens==1 && f.Owner==f.Window &&
+            f.Values.Keys.SequenceEqual(new uint[]{13}) && f.Values[13].AsSpan().StartsWith(expected) &&
+            f.Values[13].Skip(expected.Length).All(b=>b==0));
+        var standard=f.Snapshot();
+        Check(f.Run()==null && f.Pasted==1 && f.Same(standard));
+        // Windows may expose automatically synthesized text/locale formats.
+        f.Values.Add(1,Encoding.ASCII.GetBytes("synthesized ansi text\0"));
+        f.Values.Add(7,Encoding.ASCII.GetBytes("synthesized oem text\0"));
+        f.Values.Add(16,BitConverter.GetBytes(0x804));
+        standard=f.Snapshot();
+        Check(f.Run()==null && f.Pasted==2 && f.Same(standard));
+        // A later third-party copy with a registered format is not treated
+        // as ours; the unchanged consumer still refuses without reading it.
+        f.ExternalCopy(false);
+        f.Values.Add(0xc130,new byte[]{10,11,12});
+        standard=f.Snapshot();
+        int reads=f.Reads,clears=f.Clears;
+        Check(f.Run()==PreviewClipboard.Unsupported && f.Pasted==2 && f.Reads==reads && f.Clears==clears && f.Same(standard));
+    }
+
+    internal static void OwnPureTextCopyGuard()
+    {
+        string? Copy(Fake bus,string text="合成",Func<bool>? still=null,Func<int,Task>? delay=null,Func<byte[],DraftBlock?>? prepare=null) =>
+            OwnPlainTextClipboard.Write(text,bus,still ?? (()=>true),delay ?? (_=>Task.CompletedTask),prepare).GetAwaiter().GetResult();
+        foreach(var invalid in new[]{"\0","前\0后","\ud800","",new string('\n',OwnPlainTextClipboard.MaxCodeUnits)})
+        {
+            var fake=new Fake();
+            var original=fake.Snapshot();
+            Check(Copy(fake,invalid)==OwnPlainTextClipboard.Invalid && fake.Clears==0 && fake.Opens==0 && fake.Same(original));
+        }
+        var shortage=new Fake();
+        var before=shortage.Snapshot();
+        Check(Copy(shortage,prepare:_=>null)==OwnPlainTextClipboard.Busy &&
+            shortage.Opens==0 && shortage.Clears==0 && shortage.Same(before));
+        bool waiting=true;
+        var changed=new Fake {BusyUntil=1};
+        Check(Copy(changed,delay:_=>{changed.ExternalCopy(false); return Task.CompletedTask;})==OwnPlainTextClipboard.Changed &&
+            changed.Opens==1 && changed.Clears==0 && changed.Owner!=changed.Window && changed.Values[13].SequenceEqual(U("new")));
+        var raced=new Fake();
+        raced.BeforeOpen=()=>raced.ExternalCopy(true);
+        Check(Copy(raced)==OwnPlainTextClipboard.Changed && !raced.Locked && raced.Clears==0 && raced.Values[13].SequenceEqual(U("new")));
+        var cancelled=new Fake {BusyUntil=1};
+        Check(Copy(cancelled,still:()=>waiting,delay:_=>{waiting=false; return Task.CompletedTask;})==OwnPlainTextClipboard.Cancelled &&
+            cancelled.Opens==1 && cancelled.Clears==0);
+        var busy=new Fake {BusyUntil=50};
+        Check(Copy(busy)==OwnPlainTextClipboard.Busy && busy.Opens==8 && busy.Clears==0);
+        var eventually=new Fake {BusyUntil=2};
+        Check(Copy(eventually)==null && eventually.Opens==3 && eventually.Clears==1);
+        var negative=new Fake {Reject=_=>true};
+        Check(Copy(negative)==OwnPlainTextClipboard.TransferFailed && negative.Opens==1 && negative.Clears==1 && !negative.Locked);
+        var noOwner=new Fake {OwnerAfterClear=0};
+        Check(Copy(noOwner)==OwnPlainTextClipboard.TransferFailed && noOwner.Values.Count==0 &&
+            noOwner.Opens==1 && noOwner.Clears==1 && !noOwner.Locked);
+
+        // The exact same Entry instance can be edited while the clipboard is
+        // busy. Reject both a later text edit and a now-mixed row that has the
+        // same visible text; never replace the existing clipboard on retry.
+        foreach(var at in new[]{"waiting","open","added-media","still-exact"})
+        {
+            var entry=new Entry { Parts=new(){new(){Text="原行内容 🐑"}} };
+            string captured=entry.PlainText;
+            var row=new Fake {BusyUntil=at=="waiting" || at=="added-media" || at=="still-exact" ? 1 : 0};
+            var snapshot=row.Snapshot();
+            if(at=="open") row.BeforeOpen=()=>entry.Parts[0].Text="原行在等待中被改";
+            string? issue=Copy(row,captured,()=>OwnPlainTextClipboard.SourceStillMatches(entry,captured),_=>{
+                if(at=="waiting") entry.Parts[0].Text="原行在等待中被改";
+                if(at=="added-media") entry.Parts.Add(new(){Kind="image"});
+                return Task.CompletedTask;
+            });
+            if(at=="still-exact")
+                Check(issue==null && row.Opens==2 && row.Clears==1 && row.Values[13].AsSpan().StartsWith(U(captured)));
+            else
+                Check(issue==OwnPlainTextClipboard.Cancelled && row.Opens==1 && !row.Locked && row.Clears==0 && row.Same(snapshot));
         }
     }
 
@@ -129,6 +252,330 @@ internal static class PreviewClipboardChecks
 
     internal static void Run(Action<string,Action> test)
     {
+        static Fake WeChatMenuCopy()
+        {
+            var f=new Fake(false);
+            f.Values[0xc110]=[11]; f.RegisteredNames[0xc110]="DataObject";
+            f.Values[0xc111]=[22]; f.RegisteredNames[0xc111]="Ole Private Data";
+            f.OnRead=()=>Check(f.Clears>0);
+            return f;
+        }
+        test("同微信复制：真实暗亮切换出现后，截图延迟不能让较晚的有效光标采样失效", () => {
+            foreach(var mode in new[]{"stable","lostFocus","shortOn","late"})
+            {
+                var f=WeChatMenuCopy();
+                Guid enabled=Guid.NewGuid();
+                var permit=DraftClipboardPermit.CaptureForWeChat(f,101,()=>enabled,()=>null);
+                f.OnSafetyCheck=()=>{f.Time+=68;if(mode=="lostFocus" && f.Time>1120)f.InFocus=false;};
+                f.VisibleCaret=()=> f.Time<258 ||
+                    f.Time>= (mode=="late" ? 1320 : 846) && f.Time<(mode=="shortOn" ? 956 : 1360);
+                var result=f.Run(permit:permit);
+                if(mode=="stable") Check(result==null && f.Pasted==1 && permit?.Discarded==true && f.Clears==2);
+                else Check(result!=null && f.Pasted==0 && permit?.Discarded==false && f.Clears==0 && f.Reads==0);
+            }
+        });
+        test("微信复制专用许可：同进程、原格式、会话和最新光标均核对后才尝试填入一次", () => {
+            foreach (var mode in new[]{"default","foreign","noOwner","extra","stale","shapeDrift","pidDrift",
+                "revoked","lostFocus","alwaysVisible","tooLate","success","newCopy","lostAfterClear","cleanupAfterClear"})
+            {
+                var f=WeChatMenuCopy();
+                if (mode=="foreign") f.OwnerProcess=102;
+                if (mode=="noOwner") f.Owner=0;
+                if (mode=="extra") { f.Values[0xc112]=[33]; f.RegisteredNames[0xc112]="PNG"; }
+                Guid? token=mode=="default" ? null : Guid.NewGuid();
+                var permit=DraftClipboardPermit.CaptureForWeChat(f,101,()=>token,()=>null);
+                var original=f.Snapshot();
+                Check(f.Reads==0 && f.Clears==0 && f.Pasted==0);
+                f.VisibleCaret=()=> mode=="alwaysVisible" || f.Time<60 || f.Time>=(mode=="tooLate" ? 1380 : 1050);
+                if(mode=="stale") f.Sequence++;
+                f.OnWait=()=>{
+                    if(f.Clears!=0 || f.Time<100) return;
+                    if (mode=="pidDrift") f.OwnerProcess=102;
+                    if (mode=="revoked") { token=null; token=Guid.NewGuid(); }
+                    if (mode=="lostFocus") f.InFocus=false;
+                };
+                int observations=0;
+                if(mode=="shapeDrift") f.OnFormats=()=>{
+                    if (f.Clears!=0 || f.Time<1050 || ++observations!=3) return;
+                    f.Values[0xc112]=[33]; f.RegisteredNames[0xc112]="FileContents";
+                };
+                if(mode=="newCopy") f.OnPaste=()=>f.ExternalCopy(false);
+                if(mode is "lostAfterClear" or "cleanupAfterClear") f.AfterClose=()=>{
+                    if(f.Clears!=1) return;
+                    f.InFocus=false;
+                    if(mode=="cleanupAfterClear" && f.Values.Count==4 && f.Opens>=4) f.BusyUntil=1000;
+                };
+                var result=f.Run("操作指南：\nhttps://example.invalid/guide",permit);
+                if(mode=="success")
+                    Check(result==null && f.Pasted==1 && f.Values.Count==0 && permit?.Discarded==true && f.Time>=1500);
+                else if(mode=="newCopy")
+                    Check(result==PreviewClipboard.ChangedAfterPaste && f.Pasted==1 && f.Clears==1 &&
+                        f.Values[13].SequenceEqual(U("new")));
+                else if(mode is "lostAfterClear" or "cleanupAfterClear")
+                {
+                    Check(result!=null && f.Pasted==0 && permit?.Discarded==true &&
+                        !WeChatQaClipboard.Unconfirmed(result) &&
+                        DraftClipboardPermit.Notice("未填入、未发送。",result,permit).Contains("已丢弃"));
+                    if(mode=="lostAfterClear") Check(f.Clears==2 && f.Values.Count==0);
+                    else Check(f.Clears==1 && result==PreviewClipboard.CleanupIssueNotDispatched);
+                }
+                else
+                    Check(result!=null && f.Clears==0 && f.Pasted==0 && f.Reads==0 &&
+                        permit?.Discarded!=true && (mode=="shapeDrift" ? f.Values.ContainsKey(0xc112) : f.Same(original)));
+            }
+        });
+        test("微信复制专用许可：图文首段不使用纯文字的覆盖许可，不产生部分草稿", () => {
+            var f=WeChatMenuCopy();
+            Guid enabled=Guid.NewGuid();
+            var permit=DraftClipboardPermit.CaptureForWeChat(f,101,()=>enabled,()=>null);
+            var parts=new WechatMixedDraft.Part[] {new("文字开头\n",null),new(null,[1,2,3]),new("\n文字结尾",null)};
+            var original=f.Snapshot();
+            bool Caret()=>f.Time<60 || f.Time>=1050;
+            var issue=WechatMixedDraft.FillClipboard(parts,f,()=>true,Caret,()=>true,()=>false,
+                ()=>{
+                    var part=parts[f.Pasted++];
+                    Check(part.Text!=null ? f.Values[13].AsSpan().StartsWith(U(part.Text.ReplaceLineEndings("\r\n"))) :
+                        f.Values[f.Register("PNG")].AsSpan().StartsWith(part.Png));
+                },ms=>{f.Time+=ms;return Task.CompletedTask;},()=>f.Time,permit).GetAwaiter().GetResult();
+            Check(issue==PreviewClipboard.Unsupported && f.Pasted==0 && f.Clears==0 && f.Reads==0 &&
+                f.Same(original) && permit?.Discarded==false);
+        });
+        test("微信图文保存的段落结构转为纯 Unicode 换行；不添加多余的空行或改纯图", () => {
+            var img=new ContentPart {Kind="image"};
+            var legacy=new ContentPart[] {new(){Text="甲\n乙\n"},img,new(){Text="\n丙"}};
+            Check(WechatMixedDraft.WithParagraphs(legacy,[new("甲\n乙\n",null),new(null,[1]),new("\n丙",null)])
+                .Select(p=>p.Text).SequenceEqual(new string?[]{"甲\n乙\n",null,"\n丙"}));
+            var explicitDraft=new ContentPart[] {new(){Text="甲\n乙\n"},new(){Kind="image",ParagraphBreaksBefore=0},
+                new(){Kind="image",ParagraphBreaksBefore=2},new(){Text="丙",ParagraphBreaksBefore=1}};
+            Check(WechatMixedDraft.WithParagraphs(explicitDraft,[new("甲\n乙\n",null),new(null,[1]),new(null,[2]),new("丙",null)])
+                .Select(p=>p.Text).SequenceEqual(new string?[]{"甲\n乙\n",null,"\n\n",null,"\n丙"}));
+            Check(WechatMixedDraft.WithParagraphs([img],[new(null,[1])]).Count==1);
+            var f=new Fake(false); var snapshot=f.Snapshot();
+            Check(PreviewClipboard.PasteMixedPart("\n\n",null,f,()=>true,()=>true,()=>false,()=>{
+                Check(f.Values[13].AsSpan().StartsWith(U("\r\n\r\n"))); f.Pasted++;
+            },_=>Task.CompletedTask,()=>0).GetAwaiter().GetResult()==null && f.Pasted==1 && f.Same(snapshot));
+            Check(f.Run("\n\n")!=null && f.Pasted==1 && f.Same(snapshot));
+        });
+        static Fake PrivateText()
+        {
+            var f=new Fake(false);
+            f.Values[0xc100]=[65,0];
+            f.RegisteredNames[0xc100]="text/plain;charset=utf-8";
+            f.OnRead=()=>Check(f.Clears>0); // No data reads from the original private provider.
+            f.VisibleCaret=()=>f.Time<45 || f.Time>=90;
+            return f;
+        }
+        test("兼容模式只允许明确标作普通文本的伴随格式，虚拟文件、图像和未知 OLE 格式不读取、不覆盖", () => {
+            foreach (string? extra in new string?[]{"PNG","FileGroupDescriptorW","FileContents","DataObject",
+                "Ole Private Data","HTML Format","Rich Text Format","WeChat unknown registered transport",
+                "text/plain;extra=opaque",null})
+            {
+                var f=PrivateText();
+                f.Values[0xc101]=[22,33];
+                if(extra!=null) f.RegisteredNames[0xc101]=extra;
+                var old=f.Snapshot();
+                var permit=f.Permit()!;
+                Check(f.Run(permit:permit)==PreviewClipboard.Unsupported && !permit.Discarded &&
+                    f.Same(old) && f.Reads==0 && f.Clears==0 && f.Pasted==0);
+            }
+        });
+        test("撤销兼容模式后原手势失效；同窗口、同内容、先关后开也不能重复使用旧许可", () => {
+            foreach (bool reopen in new[]{false,true})
+            {
+                var f=PrivateText();
+                Guid? token=Guid.NewGuid();
+                var oldPermit=DraftClipboardPermit.Capture(f,()=>token)!;
+                var old=f.Snapshot();
+                f.BeforeOpen=()=>{token=null;if(reopen) token=Guid.NewGuid();};
+                Check(f.Run(permit:oldPermit)!=null && !oldPermit.Discarded && f.Clears==0 && f.Pasted==0 && f.Same(old));
+                f.BeforeOpen=null;
+                var newPermit=DraftClipboardPermit.Capture(f,()=>token);
+                if(reopen) Check(newPermit!=null && f.Run(permit:newPermit)==null && newPermit.Discarded && f.Pasted==1);
+                else Check(newPermit==null && f.Same(old));
+            }
+        });
+        test("微信剪贴板兼容：同一目录同一设置，换安装独立，开启需明确确认，不随资料导出", () => {
+            var key=DraftClipboardConsent.ValueName(@"D:\fixture\app");
+            Check(key==DraftClipboardConsent.ValueName(@"d:\fixture\APP\"));
+            Check(key!=DraftClipboardConsent.ValueName(@"D:\fixture2\app"));
+            Check(key!=DraftClipboardConsent.ValueName(@"D:\fixture\app",allowSameWeChatSession:true));
+            Check(!System.Text.Json.JsonSerializer.Serialize(new Preferences()).Contains("Clipboard"));
+            bool Denied()=>throw new Exception("不应弹窗");
+            Check(DraftClipboardConsent.ConfirmChange(false,false,Denied));
+            Check(DraftClipboardConsent.ConfirmChange(true,false,Denied));
+            Check(DraftClipboardConsent.ConfirmChange(true,true,Denied));
+            Check(!DraftClipboardConsent.ConfirmChange(false,true,()=>false));
+            Check(DraftClipboardConsent.ConfirmChange(false,true,()=>true));
+        });
+        test("微信私有文字剪贴板：默认保留，明确允许才填入多行链接一次并清除临时内容", () => {
+            foreach(bool enabled in new[]{false,true})
+            {
+                var f=PrivateText(); var snapshot=f.Snapshot();
+                var permit=f.Permit(()=>enabled);
+                var issue=f.Run("数字抽奖配置指南如下\nhttps://example.invalid/page",permit);
+                var notice=DraftClipboardPermit.Notice("未发送",issue,permit);
+                if(!enabled) Check(issue==PreviewClipboard.Unsupported && f.Pasted==0 && f.Clears==0 &&
+                    f.Reads==0 && f.Same(snapshot) && notice.Contains("保") && !notice.Contains("已丢弃"));
+                else Check(issue==null && f.Pasted==1 && f.Clears==2 && f.Values.Count==0 &&
+                    permit?.Discarded==true && notice.Contains("已丢弃") && notice.Contains("未发送"));
+            }
+        });
+        test("微信私有文字剪贴板：图文入口从多行到图片再到结尾，许可仅第一段使用", () => {
+            foreach(string mode in new[]{"protected","allowed","switch","copy","copyBeforeSecond","sameOwnerBeforeSecond","stale"})
+            {
+                var f=PrivateText();
+                var permit=f.Permit(()=>mode!="protected");
+                var original=f.Snapshot();
+                if (mode=="stale") f.Sequence++;
+                var plan=new WechatMixedDraft.Part[] { new("开通项目\n1、示例",null),new(null,[137,80,78,71]),new("2、其他\n3、说明",null) };
+                var issue=WechatMixedDraft.FillClipboard(plan,f,()=>f.InFocus,()=>true,()=>true,()=>false,()=>{
+                    Check(!f.Locked && f.Pasted<3 && !f.Values.ContainsKey(0xc100));
+                    var part=plan[f.Pasted++];
+                    if (part.Png!=null) Check(f.Values[f.Register("PNG")].AsSpan().StartsWith(part.Png));
+                    else Check(f.Values[13].AsSpan().StartsWith(U(part.Text!.ReplaceLineEndings("\r\n"))));
+                    if (mode=="switch") f.InFocus=false;
+                    if (mode=="copy") f.ExternalCopy(false);
+                },ms=>{
+                    Check(!f.Locked); f.Time+=ms;
+                    if (mode is "copyBeforeSecond" or "sameOwnerBeforeSecond")
+                        f.AfterClose=()=>{ if (f.Opens==3) f.ExternalCopy(mode=="sameOwnerBeforeSecond"); };
+                    return Task.CompletedTask;
+                },()=>f.Time,permit).GetAwaiter().GetResult();
+                if (mode is "protected" or "stale")
+                    Check(issue!=null && f.Pasted==0 && f.Clears==0 && f.Reads==0 && f.Same(original));
+                else if (mode=="allowed")
+                    Check(issue==null && f.Pasted==3 && f.Clears==6 && f.Values.Count==0 && permit?.Discarded==true);
+                else Check(issue!=null && f.Pasted==1 &&
+                    (mode=="switch" ? f.Values.Count==0 : f.Values[13].SequenceEqual(U("new"))));
+            }
+        });
+        test("混合图文：未知 OLE、虚拟附件、文件列表或混有图片的不可核对内容不写剪贴板", () => {
+            foreach (var scene in new[]{"ole","virtual","fileDrop","imageAndOpaque"})
+            {
+                var f=PrivateText();
+                switch(scene)
+                {
+                    case "ole":
+                        f.Values[0xc101]=[1];
+                        f.RegisteredNames[0xc101]="Ole Private Data";
+                        break;
+                    case "virtual":
+                        f.Values[0xc101]=[2];
+                        f.RegisteredNames[0xc101]="FileGroupDescriptorW";
+                        break;
+                    case "fileDrop": f.Values[15]=[1]; break;
+                    case "imageAndOpaque":
+                        f.Values[8]=[1];
+                        f.Values[0xc101]=[2];
+                        break;
+                }
+                var saved=f.Snapshot();
+                var permit=f.Permit()!;
+                var plan=new WechatMixedDraft.Part[] {new("文字开头",null),new(null,[137,80,78,71]),new("文字结尾",null)};
+                var issue=WechatMixedDraft.FillClipboard(plan,f,()=>true,()=>true,()=>true,()=>false,
+                    ()=>f.Pasted++,ms=>{f.Time+=ms;return Task.CompletedTask;},()=>f.Time,permit).GetAwaiter().GetResult();
+                Check(issue==PreviewClipboard.Unsupported && !permit.Discarded && f.Clears==0 &&
+                    f.Reads==0 && f.Pasted==0 && f.Same(saved));
+            }
+        });
+        test("微信兼容多行：不可还原的剪贴板只有近期光标重新亮起并稳定后才能暂存", () => {
+            foreach(string mode in new[]{"stable","alwaysOn","hidden","late","unstable","focus","earlyCancel",
+                "newCopy","afterStage","expiredAfterStage","finalCaretLost","lateCancel","lateFocus","revoked","revokedAtClear","deadlineAtClear","focusAtClear","reopenedAtClear"})
+            {
+                var f=PrivateText();
+                bool enabled=true,lastOpticalRead=false;
+                Guid? activation=Guid.NewGuid();
+                var permit=DraftClipboardPermit.Capture(f,()=>{
+                    if(mode=="deadlineAtClear" && lastOpticalRead) f.Time=850;
+                    if(mode=="focusAtClear" && lastOpticalRead) f.InFocus=false;
+                    return enabled ? activation : null;
+                })!;
+                var before=f.Snapshot();
+                int stagedCaretSamples=0;
+                f.VisibleCaret=()=>{
+                    if (f.Locked && f.Clears==0 && f.Time>=140)
+                    {
+                        lastOpticalRead=true;
+                        if (mode=="revokedAtClear") enabled=false;
+                        if (mode=="reopenedAtClear")
+                        {
+                            activation=null;
+                            activation=Guid.NewGuid();
+                        }
+                    }
+                    return mode switch {
+                        "alwaysOn"=>true,"hidden"=>false,"late"=>f.Time<45 || f.Time>=650,
+                        "unstable"=>f.Time<45 || f.Time is 105 or 175 or 245 or 315,
+                        "afterStage"=>f.Clears==0 && (f.Time<45 || f.Time>=90),
+                        "finalCaretLost"=>f.Clears==0 ? (f.Time<45 || f.Time>=90) : stagedCaretSamples++==0,
+                        _=>f.Time<45 || f.Time>=90
+                    };
+                };
+                f.OnWait=()=>{
+                    if(f.Clears!=0 || f.Time<70) return;
+                    if(mode=="focus") f.InFocus=false;
+                    if(mode=="earlyCancel") f.Stop=true;
+                    if(mode=="newCopy") f.ExternalCopy(true);
+                    if(mode=="revoked") enabled=false;
+                };
+                f.AfterClose=()=>{
+                    if(f.Clears!=1) return;
+                    if(mode=="expiredAfterStage") f.Time=851;
+                    if(mode=="lateCancel") f.Stop=true;
+                    if(mode=="lateFocus") f.InFocus=false;
+                };
+                var issue=f.Run("活动配置\nhttps://example.invalid/guide",permit);
+                bool filled=mode=="stable";
+                bool staged=filled || mode is "afterStage" or "expiredAfterStage" or "finalCaretLost" or "lateCancel" or "lateFocus";
+                Check((issue==null)==filled && f.Pasted==(filled ? 1 : 0) && !f.Locked);
+                Check(permit.Discarded==staged && f.Clears==(staged ? 2 : 0));
+                if(mode=="newCopy") Check(f.Values[13].SequenceEqual(U("new")));
+                else if(!staged) Check(f.Same(before) && f.Reads==0);
+                else Check(f.Values.Count==0);
+            }
+        });
+        test("微信剪贴板兼容：兼容模式仍恢复可备份文字，文件、位图、无主和读取异常不破坏", () => {
+            foreach(string mode in new[]{"supported","files","bitmap","unknownOnly","noOwner","badRead","busy"})
+            {
+                var f=mode is "supported" or "badRead" ? new Fake() : PrivateText();
+                if(mode=="files") f.Values[15]=[1];
+                if(mode=="bitmap") f.Values[8]=[1];
+                if(mode=="unknownOnly") f.Values.Remove(13);
+                if(mode=="noOwner") f.Owner=0;
+                if(mode=="badRead") f.Fault=true;
+                if(mode=="busy") f.BusyUntil=1;
+                var old=f.Snapshot();
+                var permit=f.Permit();
+                var issue=f.Run(permit:permit);
+                Check(f.Same(old) && permit?.Discarded!=true);
+                if(mode=="supported") Check(issue==null && f.Pasted==1 && f.Clears==2);
+                else Check(issue!=null && f.Clears==0 && f.Pasted==0);
+            }
+        });
+        test("微信剪贴板兼容：权限撤回、同进程新复制、会话改变、失焦和抢占时立即停用", () => {
+            foreach(string reason in new[]{"revoke","same","owner","lost","stop","change","during","failed","cleanup"})
+            {
+                var f=PrivateText(); bool enabled=true;
+                var permit=f.Permit(()=>enabled)!;
+                if(reason=="same") f.Sequence++;
+                if(reason=="owner") f.Owner++;
+                f.BeforeOpen=()=>{
+                    if(reason=="revoke") enabled=false;
+                    if(reason=="lost") f.InFocus=false;
+                    if(reason=="stop") f.Stop=true;
+                    if(reason=="change") f.Sequence++;
+                };
+                if(reason=="during") f.OnPaste=()=>f.ExternalCopy(true);
+                if(reason=="failed") f.Reject=id=>id==13;
+                if(reason=="cleanup") f.OnPaste=()=>f.BusyUntil=100;
+                var issue=f.Run(permit:permit);
+                Check(issue!=null);
+                if(reason=="failed") Check(f.Clears==2 && f.Pasted==0 && permit.Discarded && f.Values.Count==0);
+                else if(reason=="during") Check(f.Pasted==1 && f.Clears==1 && f.Values[13].SequenceEqual(U("new")));
+                else if(reason=="cleanup") Check(issue==PreviewClipboard.CleanupIssue && f.Pasted==1 && permit.Discarded);
+                else Check(f.Clears==0 && f.Pasted==0 && !permit.Discarded);
+            }
+        });
         test("微信整段草稿：链接、五行中文、空行及表情一次粘贴，原格式按序逐字节恢复", () => {
             foreach (var input in new[] { Sample, "演示：\n1、第一项\r\n2、第二项\n3、第三项\r4、第四项",
                 "甲\n\n乙\t丙🙂\n", "单行中文", " 🐑 " })
@@ -194,6 +641,37 @@ internal static class PreviewClipboardChecks
                 var anonymous=Packet(kind); anonymous.Owner=0;
                 Check(anonymous.Run()==PreviewClipboard.Unsupported && anonymous.Reads==0 && anonymous.Clears==0);
             }
+        });
+        test("微信多行链接：光标拍完会话后短暂闪灭，只在原会话中等一次，过期或剪贴板变化立即停止", () => {
+            foreach(string scene in new[]{"beforeStage","afterStage","focus","cancel","newCopy","never","deadline"})
+            {
+                var f=new Fake();
+                var original=f.Snapshot();
+                bool blink=false;
+                f.VisibleCaret=()=>!blink || scene is not ("never" or "deadline") && f.Time>=90;
+                f.OnRead=()=>{if(f.Clears==0 && scene=="beforeStage")blink=true;};
+                f.AfterClose=()=>{if(f.Clears==1 && scene!="beforeStage")blink=true;};
+                f.OnWait=()=>{
+                    if(f.Clears!=1 || f.Pasted!=0) return;
+                    if(scene=="focus")f.InFocus=false;
+                    if(scene=="cancel")f.Stop=true;
+                    if(scene=="newCopy")f.ExternalCopy(true);
+                    if(scene=="deadline") {f.Time=851; blink=false;}
+                };
+                var issue=f.Run("操作指南如下：\nhttps://example.invalid/guide");
+                bool filled=scene is "beforeStage" or "afterStage";
+                Check((issue==null)==filled && f.Pasted==(filled ? 1 : 0) && !f.Locked);
+                if (filled) Check(f.Time==540);
+                Check(scene=="newCopy" ? f.Clears==1 && f.Values[13].SequenceEqual(U("new")) :
+                    f.Clears==2 && f.Same(original));
+            }
+            var opaque=PrivateText();
+            var prior=opaque.Snapshot();
+            var permit=opaque.Permit()!;
+            var opens=opaque.Opens;
+            opaque.VisibleCaret=()=>opaque.Opens==opens;
+            Check(opaque.Run("操作指南如下：\nhttps://example.invalid/guide",permit)!=null &&
+                opaque.Clears==0 && opaque.Pasted==0 && !permit.Discarded && opaque.Same(prior));
         });
         test("微信图文续写：剪贴板换好后可等待光标重现，始终保留会话及剪贴板检查", () => {
             foreach(bool loseFocus in new[] {false,true})

@@ -42,7 +42,34 @@ public partial class App : Application
         {
             var store = new LibraryStore(root);
             if (isolatedQa) SeedWeChatQa(store);
-            var window = new MainWindow(store, isolatedQa, visibleDraftTrial, visibleDraftTrial && File.Exists(Path.Combine(root,".synthetic-attachment-trial")), portablePreview && !isolatedQa && !visibleDraftTrial);
+            var arrow=WeChatArrowTrial.Read(
+#if WECHAT_ARROW_QA
+                true,
+#else
+                false,
+#endif
+                portablePreview && !isolatedQa && !visibleDraftTrial && update==null,e.Args,
+                ()=>Path.GetFileName(root)=="PreviewData" &&
+                    Path.GetFileName(Path.GetDirectoryName(root))?.StartsWith("qa23-arrow-",StringComparison.Ordinal)==true &&
+                    File.Exists(Path.Combine(root,".wechat-arrow-trial")) &&
+                    new FileInfo(Path.Combine(root,".wechat-arrow-trial")).Length==0);
+            var window = new MainWindow(store, isolatedQa, visibleDraftTrial, visibleDraftTrial && File.Exists(Path.Combine(root,".synthetic-attachment-trial")), !isolatedQa && !visibleDraftTrial,arrow);
+#if WECHAT_ARROW_QA
+            if (portablePreview && !isolatedQa && !visibleDraftTrial && update==null)
+                WeChatArrowTrace.Start(root,e.Args);
+#endif
+            if (arrow!=null)
+            {
+                window.Title="回复小精灵 微信左箭头验收";
+                window.ShowInTaskbar=true;
+            }
+#if WECHAT_ARROW_QA
+            else if (WeChatArrowTrace.Enabled)
+            {
+                window.Title="回复小精灵 微信常规操作验收";
+                window.ShowInTaskbar=true;
+            }
+#endif
             // A packaged-binary accessibility check may expose its isolated
             // synthetic sidebar to the test harness. Normal launches retain
             // the tray-only main window and cannot opt in from live libraries.
@@ -53,6 +80,14 @@ public partial class App : Application
                 window.Title="回复小精灵 发布包验收";
                 window.ShowInTaskbar=true;
             }
+#if DRAFT_QA_TRACE
+            if (portablePreview && update==null && !isolatedQa && !visibleDraftTrial &&
+                e.Args.Contains("--synthetic-ui-check") && DraftTrace.ScopedUi(new DirectoryInfo(AppContext.BaseDirectory),root))
+            {
+                window.Title="回复小精灵 微信复制验收";
+                window.ShowInTaskbar=true;
+            }
+#endif
             MainWindow = window;
             if (update == null) window.Show();
             else update.ShowAfterCommit(window);

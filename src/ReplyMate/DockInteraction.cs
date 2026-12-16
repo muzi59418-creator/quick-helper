@@ -105,6 +105,7 @@ public partial class MainWindow
             // Preserve the original main-window binding, never the input proof.
             // Closing the preview lets the next tick lift the panel at the main
             // window again; a fresh click in its composer is still required.
+            DraftTrace.Mark(DraftEvent.BindingOtherWeChatWindow);
             weChatQa?.Disarm(); qaGesture.Reset(); quickSend.Cancel();
             SetComposer(null);
             return;

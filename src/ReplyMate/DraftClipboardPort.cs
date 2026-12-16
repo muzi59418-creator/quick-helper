@@ -13,6 +13,8 @@ internal interface IDraftClipboard
     nint Owner { get; }
     uint Sequence { get; }
     uint Register(string name);
+    string? RegisteredName(uint format);
+    int ProcessOf(nint owner);
     bool Open();
     bool Close();
     uint[]? Formats();
@@ -27,6 +29,15 @@ internal sealed class WinDraftClipboard(nint window) : IDraftClipboard
     public nint Owner => GetClipboardOwner();
     public uint Sequence => ClipboardAccess.GetClipboardSequenceNumber();
     public uint Register(string name) => RegisterClipboardFormat(name);
+    public int ProcessOf(nint owner) => owner!=0 && GetWindowThreadProcessId(owner,out uint pid)!=0 &&
+        pid is >0 and <=int.MaxValue ? (int)pid : 0;
+    public string? RegisteredName(uint format)
+    {
+        if (format is <0xc000 or >0xffff) return null;
+        var name=new System.Text.StringBuilder(257);
+        var read=GetClipboardFormatName(format,name,name.Capacity);
+        return read is >0 and <256 ? name.ToString() : null;
+    }
     public bool Open()
     {
         if (window == 0 || GetWindowThreadProcessId(window, out var pid) == 0 ||
@@ -63,6 +74,7 @@ internal sealed class WinDraftClipboard(nint window) : IDraftClipboard
     [DllImport("user32.dll")] static extern nint GetClipboardOwner();
     [DllImport("user32.dll")] static extern nint GetOpenClipboardWindow();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClipboardFormatName(uint format, System.Text.StringBuilder name, int capacity);
     [DllImport("user32.dll")] static extern bool OpenClipboard(nint window);
     [DllImport("user32.dll")] static extern bool CloseClipboard();
     [DllImport("user32.dll")] static extern bool EmptyClipboard();

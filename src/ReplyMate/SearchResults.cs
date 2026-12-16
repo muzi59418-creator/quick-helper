@@ -63,7 +63,10 @@ public partial class MainWindow
         }
         CloseHistory();
         var type = (TypeFilter.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
-        searchMatches = FilterScope(store.Query(CurrentCategory, type, SearchBox.Text)).ToList();
+        // The category and its expanded rows belong to the list underneath the search
+        // sheet. Search the whole active group, keeping the recycle bin separate.
+        var searchCategory = CurrentCategory == "trash" ? "trash" : "all";
+        searchMatches = FilterScope(store.Query(searchCategory, type, SearchBox.Text)).ToList();
         SearchResultsOverlay.Visibility = Visibility.Visible;
         DisplayMatches(!changed && showingAllMatches, changed ? null : (SearchResultsList.SelectedItem as Entry)?.Id);
     }

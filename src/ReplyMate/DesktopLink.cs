@@ -64,6 +64,36 @@ public static class DesktopLink
     [StructLayout(LayoutKind.Sequential)] struct MouseInput { public int x, y; public uint data, flags, time; public UIntPtr extra; }
     internal static void PasteQaText() => Keys(0x11, 0x56);
 
+    internal static WeChatArrowOutcome RequestWeChatSend(TargetWindow target,WeChatSendShortcut shortcut,Func<bool> safe)
+    {
+        WeChatArrowTrace.Mark(ArrowStage.NativeSubmitEntered);
+        if (target.AppName!="微信" || !target.ProcessName.Equals("Weixin",StringComparison.OrdinalIgnoreCase) ||
+            !safe() || KeyDown(1) || KeyDown(2) || KeyDown(4) ||
+            KeyDown(0x10) || KeyDown(0x11) || KeyDown(0x12) || KeyDown(0x5b) || KeyDown(0x5c) ||
+            KeyDown(0x0d) || KeyDown(0x1b) || GetForegroundWindow()!=target.Handle ||
+            GetWindowThreadProcessId(target.Handle,out uint pid)==0 || pid!=(uint)target.ProcessId ||
+            GetForegroundWindow()!=target.Handle)
+        {
+            WeChatArrowTrace.Mark(ArrowStage.NativeSubmitBlocked);
+            return WeChatArrowOutcome.DraftOnly;
+        }
+        try
+        {
+            switch (shortcut)
+            {
+                case WeChatSendShortcut.Enter: Keys(0x0d); break;
+                case WeChatSendShortcut.CtrlEnter: Keys(0x11,0x0d); break;
+                default: return WeChatArrowOutcome.DraftOnly;
+            }
+            WeChatArrowTrace.Mark(ArrowStage.NativeSubmitRequested);
+            return WeChatArrowOutcome.Requested;
+        }
+        catch
+        {
+            WeChatArrowTrace.Mark(ArrowStage.NativeSubmitUncertain);
+            return WeChatArrowOutcome.Uncertain;
+        }
+    }
     // Deliver one batch of printable Unicode packets. There are no virtual
     // command keys, line breaks, Tab, Enter or clipboard writes on this path.
     internal static uint TypePreviewLine(string text)
@@ -388,6 +418,13 @@ public static class DesktopLink
         string? confirmedConversation = null)
     {
         if (send) EnsureDirectSendAllowed(target);
+        if (expectedText!=null && LocalChat(target) is {} owned)
+        {
+            // The local app owns the composer. Use the same staging operation
+            // as its arrow; the genuine external draft paths remain separate.
+            if (send) return await owned.SendLocalText(target,expectedText,stillBound,()=>owned.ComposerFocused);
+            return await owned.PrefillLocalText(target,expectedText,stillBound,()=>owned.ComposerFocused);
+        }
         uint clipboardSequence = 0;
         return await DeliveryWorkflow.Execute(new DeliveryPort {
             Available = () => stillBound() && Alive(target) && IsWindowVisible(target.Handle) && !IsIconic(target.Handle),

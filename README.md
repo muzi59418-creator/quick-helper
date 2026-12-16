@@ -2,12 +2,12 @@
   <img src="src/ReplyMate/Assets/quick-helper.png" width="96" alt="回复小精灵图标">
   <h1>回复小精灵</h1>
   <p>在 Windows 本地整理常用话术、图片和附件，聊天时快速查找与复用。</p>
-  <p><strong>当前预览版：0.2.6-preview.22</strong> · <a href="CHANGELOG.md">查看版本更新记录</a></p>
+  <p><strong>当前预览版：0.2.6-preview.23</strong> · <a href="CHANGELOG.md">查看版本更新记录</a></p>
 </div>
 
 ## 下载试用
 
-[下载 Windows x64 预览版](https://github.com/muzi59418-creator/quick-helper/releases/tag/v0.2.6-preview.22)。解压后运行 `Start-Preview.cmd`。这是独立免安装测试版，无需另外安装 .NET；同目录 `PreviewData` 保存话术，首次试用不会覆盖其他目录中的版本。升级前请先备份话术与附件。
+[下载 Windows x64 预览版](https://github.com/muzi59418-creator/quick-helper/releases/tag/v0.2.6-preview.23)。解压后运行 `Start-Preview.cmd`。这是独立免安装测试版，无需另外安装 .NET；同目录 `PreviewData` 保存话术，首次试用不会覆盖其他目录中的版本。升级前请先备份话术与附件。
 
 ## 能做什么
 
@@ -18,7 +18,7 @@
 
 ## 预览版限制
 
-- 真实微信直发未开放。输入框或会话无法核对时不会强行填入。无法验证恢复的剪贴板格式不会被覆盖；必要时请先保留原内容，再复制普通文本重试。
+- 个人微信：双击话术只填入，左箭头发送当前输入框。请在「常用设置 → 微信左箭头发送快捷键」选与微信一致的 Enter 或 Ctrl+Enter；新安装默认关闭。PDF 附件只支持符合条件时双击放入草稿，不直接发送。无法核对输入框时不会强制操作。
 - 行内图文仅覆盖部分个人微信窗口布局，不保证所有缩放和版本；任意文件待发送草稿仍未开放。企业微信和钉钉兼容性待实测。程序独立开发，不是微信、企业微信或钉钉的官方产品。
 - 话术及附件保存在本地，不提供云同步。仓库不含实际话术、会话记录或个人配置。
 

@@ -60,6 +60,50 @@ internal static class DraftAppendChecks
         item=New(); item.Accepted(100);
         Check(!item.Witness(first,951));
     }
+    internal static void TextContinuation()
+    {
+        DraftAppend NewText(string input) => new(Chat,Box,Title,6,(nint)9,
+            new G.Rectangle(312,690,430,106),Picture("empty")!,100,
+            input.Length!=0 && !char.IsWhiteSpace(input[^1]));
+        var link="公开操作说明\nhttps://example.invalid/guide";
+        foreach (var newer in new[] {"下一句", "接下来\n继续", "👍", new string('中',4999)})
+        {
+            var item=NewText(link);
+            Check(item.ContinuationText(newer)==newer);
+            item.Accepted(120);
+            Check(item.Witness(Picture("first"),180) && item.ContinuationText(newer)==newer);
+            item.Complete(null);
+            Check(item.ContinuationText(newer)==newer && item.Claim());
+            Check(item.ContinuationText(newer)==" "+newer &&
+                WeChatQaSamples.CanUsePreviewText(item.ContinuationText(newer)) &&
+                WeChatQaClipboard.CanTypePreviewLine(item.ContinuationText(newer))==WeChatQaClipboard.CanTypePreviewLine(newer));
+            item.Revoke();
+            Check(item.ContinuationText(newer)==newer);
+        }
+        foreach (var whitespace in new[] {" ","\r\n","\t","\u00A0","\u3000"})
+        {
+            var tail=NewText(link+whitespace);
+            var head=NewText(link);
+            foreach (var item in new[]{tail,head})
+            {
+                item.Accepted(120);
+                Check(item.Witness(Picture("first"),180));
+                item.Complete(null);
+                Check(item.Claim());
+            }
+            Check(tail.ContinuationText("继续")=="继续" &&
+                head.ContinuationText(whitespace+"继续")==whitespace+"继续");
+            var limit=new string('A',5000);
+            Check(WeChatQaSamples.CanUsePreviewText(limit) &&
+                !WeChatQaSamples.CanUsePreviewText(head.ContinuationText(limit)));
+        }
+        var stale=NewText(link);
+        stale.Accepted(120);
+        Check(stale.Witness(Picture("first"),180));
+        stale.Complete(null);
+        Check(!stale.Witness(Picture("edit"),200) && !stale.Claim() && stale.ContinuationText("继续")=="继续");
+    }
+
     internal static void ResizedBand()
     {
         foreach (int width in new[]{650,778,792,806,960,1120,1450})
@@ -153,6 +197,68 @@ internal static class DraftAppendChecks
         Check(stale.RowDown("a",70875,70875,true) && !stale.MatchRowTick(70875,70976) &&
             !stale.HoldPanelPulse(true,true,70976));
     }
+    internal static void ExactTailRetouch()
+    {
+        var editor=Chat.Handle;
+        var sidebar=(nint)88;
+        var third=(nint)123;
+        var item=New();
+        item.Accepted(120);
+        var result=Picture("first")!;
+        Check(item.Witness(result,200));
+        item.Complete(null);
+        var p=new G.Point(item.Area.X+result.X+2,item.Area.Y+result.Y+5);
+        Check(item.IsTailHit(p.X,p.Y) && p.X>=349 && !item.IsTailHit(p.X-40,p.Y) &&
+            !item.IsTailHit(p.X,p.Y+40));
+        var gesture=new DraftTailPress(item,editor,sidebar,p,600);
+        Check(gesture.Observe(sidebar,editor,p,true,600)==false &&
+            gesture.Observe(editor,editor,p,true,640)==false &&
+            gesture.Observe(editor,editor,p,false,675)==true &&
+            gesture.Observe(editor,editor,p,false,1025)==true && gesture.Released);
+        Check(item.LastVisible==200 && !item.ConfirmTailPress(null,675) &&
+            !item.ConfirmTailPress(Picture("edit"),675) && item.LastVisible==200 &&
+            !item.ConfirmTailPress(Picture("selected"),675) && item.ConfirmTailPress(result,1025) &&
+            item.LastVisible==1025 && item.Started==100 && item.Valid(Chat,Box,Title,6,5100));
+        // Same metadata after ordinary expiry is not an authority to refresh.
+        Check(!item.Valid(Chat,Box,Title,6,5101) && !item.ConfirmTailPress(result,5101) &&
+            !item.ConfirmTailPress(result,5102));
+        foreach (var scenario in new[]{"outside","switch","zero","moved","late","sideReleased","sideLate","second"})
+        {
+            var g=new DraftTailPress(New(),editor,sidebar,p,600);
+            if (scenario=="second") Check(g.Observe(editor,editor,p,true,610)==false &&
+                g.Observe(editor,editor,p,false,645)==true);
+            var active=scenario=="switch" ? third : scenario=="zero" ? 0 :
+                scenario is "sideReleased" or "sideLate" ? sidebar : editor;
+            Check(g.Observe(active,scenario=="outside" ? third : editor,scenario=="moved" ? new(p.X+4,p.Y) : p,
+                scenario is "second" or "sideLate",scenario=="late" ? 1451 : scenario=="sideLate" ? 701 : 660)==null);
+        }
+    }
+    internal static void RetouchedTextContinuation()
+    {
+        var original=Picture("first")!;
+        foreach (var scene in new[]{"url","authorSpace","edited","expired"})
+        {
+            var ticket=new DraftAppend(Chat,Box,Title,6,(nint)9,new G.Rectangle(312,690,430,106),
+                Picture("empty")!,100,scene!="authorSpace");
+            ticket.Accepted(120);
+            Check(ticket.Witness(original,200));
+            ticket.Complete(null);
+            var end=new G.Point(ticket.Area.X+original.X+2,ticket.Area.Y+original.Y+5);
+            var native=new DraftTailPress(ticket,Chat.Handle,(nint)88,end,4500);
+            Check(ticket.IsTailHit(end.X,end.Y) &&
+                native.Observe(Chat.Handle,Chat.Handle,end,true,4500)==false &&
+                native.Observe(Chat.Handle,Chat.Handle,end,false,4530)==true);
+            var when=scene=="expired" ? 5101 : 4530;
+            var actual=scene=="edited" ? Picture("edit") : original;
+            bool same=ticket.Valid(Chat,Box,Title,6,when) && ticket.ConfirmTailPress(actual,when);
+            Check(same==(scene is "url" or "authorSpace"));
+            if (!same) ticket.Revoke(); // native observer disarms the ticket on this path
+            Check(ticket.Claim()==same && !ticket.Claim());
+            Check(ticket.Started==100 &&
+                ticket.ContinuationText("QA23-SECOND")==(scene=="url" ? " QA23-SECOND" : "QA23-SECOND"));
+        }
+    }
+
     sealed class Synthetic : IListDraftGuard
     {
         internal readonly List<string> Writes=new();

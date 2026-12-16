@@ -55,6 +55,24 @@
   <local:SearchRowNumber x:Key="SearchRowNumber"/>
   <local:SpeechTitleBrush x:Key="SpeechTitleBrush"/>
   <local:SpeechTitleBrush x:Key="SpeechTitleInk" IsInk="True"/>
+  <!-- Keep the border hit-testable even when locked, so a click never fills the row. -->
+  <Style x:Key="QuickSendGlyph" TargetType="Path">
+   <Setter Property="Width" Value="20"/><Setter Property="Height" Value="16"/>
+   <Setter Property="HorizontalAlignment" Value="Center"/><Setter Property="VerticalAlignment" Value="Center"/>
+   <Setter Property="IsHitTestVisible" Value="False"/>
+   <Setter Property="StrokeLineJoin" Value="Round"/>
+   <Setter Property="StrokeStartLineCap" Value="Round"/><Setter Property="StrokeEndLineCap" Value="Round"/>
+   <Setter Property="Stroke" Value="{DynamicResource MutedInk}"/>
+   <Setter Property="StrokeThickness" Value="1.5"/>
+   <Setter Property="Data" Value="M6,3 L1,8 L6,13 M1,8 H9 M11,7 H19 V14 H11 Z M12.5,7 V5 A2.5,2.5 0 0 1 17.5,5 V7"/>
+   <Style.Triggers>
+    <Trigger Property="IsEnabled" Value="True">
+     <Setter Property="Stroke" Value="{DynamicResource MenuAccent}"/>
+     <Setter Property="StrokeThickness" Value="1.9"/>
+     <Setter Property="Data" Value="M10,2 L4,8 L10,14 M4,8 H17"/>
+    </Trigger>
+   </Style.Triggers>
+  </Style>
   <Style x:Key="SpeechTitle" TargetType="Run">
    <Setter Property="FontWeight" Value="SemiBold"/>
    <Setter Property="Foreground" Value="{Binding TitleColor, Converter={StaticResource SpeechTitleInk}}"/>
@@ -238,12 +256,10 @@
          <Border x:Name="SubcategoryGuide" Visibility="Collapsed" Width="2" Margin="15,-4,0,-4" HorizontalAlignment="Left" Background="{DynamicResource MenuAccent}" Opacity=".45"/>
          <DockPanel x:Name="EntryBody">
          <Border x:Name="QuickSendArrow" Width="28" Height="28" CornerRadius="6" VerticalAlignment="Center"
-                 Cursor="No" Opacity="0.5" Focusable="False" Background="Transparent" Visibility="Hidden"
+                 Cursor="No" Focusable="False" Background="Transparent" Visibility="Hidden"
                  ToolTipService.InitialShowDelay="180" IsVisibleChanged="QuickSendArrow_Changed" DataContextChanged="QuickSendArrow_Changed"
                  MouseEnter="QuickSendArrow_Enter" MouseLeave="QuickSendArrow_Leave">
-          <Path x:Name="HoverArrow" Data="M 8,1 L 2,7 L 8,13 M 2,7 L 14,7" Stroke="{DynamicResource MenuAccent}" StrokeThickness="1.9"
-                StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="16" Height="14"
-                HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Hidden" IsHitTestVisible="False"/>
+          <Path x:Name="HoverArrow" Style="{StaticResource QuickSendGlyph}" IsEnabled="False" Visibility="Hidden"/>
          </Border>
          <Path x:Name="SpeechRowGlyph" Style="{StaticResource SpeechContentGlyph}" Margin="4,0,7,0"/>
          <Border x:Name="EntryFillZone" Background="Transparent"><TextBlock VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"><Run Text="{Binding Title, Mode=OneWay}" Background="{Binding TitleColor, Converter={StaticResource SpeechTitleBrush}}" Style="{StaticResource SpeechTitle}"/><Run Text="&#x2002;"/><Run Text="{Binding SearchSummary, Mode=OneWay}" Foreground="{DynamicResource SpeechSummaryInk}" FontWeight="Normal"/></TextBlock></Border>
@@ -312,12 +328,10 @@
           <DataTemplate>
            <DockPanel VerticalAlignment="Center">
             <Border x:Name="QuickSendArrow" Width="23" Height="27" CornerRadius="6" VerticalAlignment="Center"
-                    Cursor="No" Opacity="0.5" Focusable="False" Background="Transparent" Visibility="Hidden"
+                    Cursor="No" Focusable="False" Background="Transparent" Visibility="Hidden"
                     ToolTipService.InitialShowDelay="180" IsVisibleChanged="QuickSendArrow_Changed" DataContextChanged="QuickSendArrow_Changed"
                     MouseEnter="QuickSendArrow_Enter" MouseLeave="QuickSendArrow_Leave">
-             <Path Data="M 8,1 L 2,7 L 8,13 M 2,7 L 14,7" Stroke="{DynamicResource MenuAccent}" StrokeThickness="1.9"
-                   StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="16" Height="14"
-                   HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+             <Path Style="{StaticResource QuickSendGlyph}" IsEnabled="False"/>
             </Border>
             <Path x:Name="SpeechRowGlyph" Style="{StaticResource SpeechContentGlyph}" Margin="1,0,6,0"/>
             <TextBlock x:Name="ResultNumber" Margin="0,0,5,0" Foreground="{DynamicResource RowInk}" VerticalAlignment="Center"

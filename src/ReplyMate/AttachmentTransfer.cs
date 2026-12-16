@@ -9,13 +9,15 @@ public static class AttachmentTransfer
 {
     // Keep library assets immutable. Chat apps receive a separate, named copy.
     // Content-based folders keep different files with the same name independent.
-    public static string Prepare(string root, string source, string? name)
+    public static string Prepare(string root, string source, string? name, Action<string>? verifyDestination = null)
     {
         using var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
         var hash = SHA256.HashData(input);
         var folder = Path.Combine(root, "transfer-cache", Convert.ToHexString(hash));
         var destination = Path.Combine(folder, SafeName(name, Path.GetExtension(source)));
+        verifyDestination?.Invoke(destination);
         Directory.CreateDirectory(folder);
+        verifyDestination?.Invoke(destination);
         if (File.Exists(destination))
         {
             using var existing = File.OpenRead(destination);
@@ -36,7 +38,7 @@ public static class AttachmentTransfer
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 
-    static string SafeName(string? name, string extension)
+    internal static string SafeName(string? name, string extension)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Length > 255 ||
             name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||

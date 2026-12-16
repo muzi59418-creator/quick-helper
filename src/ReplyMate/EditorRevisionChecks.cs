@@ -166,6 +166,50 @@ internal static class EditorRevisionChecks
         var imgs = unchanged.Parts.Where(p=>p.Kind=="image").ToArray();
         Require(imgs.Length==3 && imgs[0].Asset==a.Asset && imgs[2].Asset==b.Asset && unchanged.Parts.Any(p=>p.Asset==f.Asset),"图间插入或旧附件保留失败");
     });
+
+    internal static void ImageParagraphs(string root) => WithWindows(() =>
+    {
+        var store=new LibraryStore(Path.Combine(root,"image-paragraphs"));
+        var cat=store.Data.Categories[0].Id;
+        var assets=new EditorAssets(store);
+        var image=assets.AddImage((BitmapSource)Pixel().GetImage());
+        var draft=store.SaveEntry(new Entry {Title="图文段落",CategoryId=cat,
+            Parts=new(){ new(){Text="第一段"},image,new(){Text="最后一段"} } },Array.Empty<Category>(),null);
+        assets.FinishDraft();
+        string?[] TextPlan(Entry e)=>WechatMixedDraft.Prepare(e,store.AssetPath).Select(p=>p.Text).ToArray();
+        Require(TextPlan(draft).SequenceEqual(new string?[]{"第一段\n",null,"\n最后一段"}),"旧图文未沿用编辑器的分段");
+        var editor=new EntryEditor(store,draft,cat);
+        var body=Body(editor);
+        Require(body.Document.Blocks.Count==3,"旧图文打开后没有分段");
+        var first=body.Document.Blocks.FirstBlock!.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
+        body.Selection.Select(first,first);
+        editor.InsertInline("修改");
+        var saved=editor.SaveDraft(); editor.Close();
+        Require(saved.Parts[1].ParagraphBreaksBefore==1 && saved.Parts[2].ParagraphBreaksBefore==1 &&
+            TextPlan(saved).SequenceEqual(new string?[]{"修改第一段\n",null,"\n最后一段"}),"继续编辑后丢失原有的图文分段");
+        editor=new EntryEditor(store,saved,cat);
+        body=Body(editor);
+        var parts=body.Document.Blocks.OfType<Paragraph>().ToArray();
+        var inlines=parts.SelectMany(p=>p.Inlines).ToArray();
+        foreach(var p in parts) p.Inlines.Clear();
+        body.Document.Blocks.Clear();
+        var inline=new Paragraph();
+        inline.Inlines.AddRange(inlines);
+        body.Document.Blocks.Add(inline);
+        saved=editor.SaveDraft(); editor.Close();
+        Require(saved.Parts[1].ParagraphBreaksBefore==0 && saved.Parts[2].ParagraphBreaksBefore==0 &&
+            TextPlan(saved).SequenceEqual(new string?[]{"修改第一段",null,"最后一段"}),"有意内联的图文不可强行分段");
+        editor=new EntryEditor(store,saved,cat);
+        Require(Body(editor).Document.Blocks.Count==1 &&
+            ((Paragraph)Body(editor).Document.Blocks.FirstBlock!).Inlines.Count==3,"重开时忽略了内联");
+        editor.Close();
+        var backup=Path.Combine(root,"image-paragraphs.zip"); store.Backup(backup);
+        var restored=new LibraryStore(Path.Combine(root,"image-paragraph-restored")); restored.Restore(backup);
+        var restoredImage=restored.Data.Entries.Single(e=>e.Id==saved.Id).Parts[1];
+        Require(restoredImage.ParagraphBreaksBefore==0 &&
+            File.ReadAllBytes(restored.AssetPath(restoredImage)).SequenceEqual(File.ReadAllBytes(store.AssetPath(saved.Parts[1]))),
+            "备份未保留原图或内联设置");
+    });
     internal static void DialogThemes(string root) => WithWindows(() =>
     {
         var store = new LibraryStore(Path.Combine(root,"revision-theme"));

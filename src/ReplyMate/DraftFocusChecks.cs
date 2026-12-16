@@ -51,13 +51,13 @@ internal static class DraftFocusChecks
         return Walk(row) ?? throw new InvalidOperationException("Missing entry fill zone");
     }
 
-    internal static void Down(ListBoxItem row,int count)
+    internal static void Down(ListBoxItem row,int count,int timestamp=100)
     {
-        var e=new MouseButtonEventArgs(Mouse.PrimaryDevice,100,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseDownEvent};
+        var e=new MouseButtonEventArgs(Mouse.PrimaryDevice,timestamp,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseDownEvent};
         typeof(MouseButtonEventArgs).GetProperty("ClickCount")!.SetValue(e,count);
         FindZone(row).RaiseEvent(e);
         Check(e.Handled,"双击不应将焦点转给列表。");
-        FindZone(row).RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,101,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseUpEvent});
+        FindZone(row).RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,timestamp+1,MouseButton.Left){RoutedEvent=Mouse.PreviewMouseUpEvent});
     }
 
     internal static void Activation(bool positive)
@@ -97,6 +97,43 @@ internal static class DraftFocusChecks
             press.Observe(Chat with {},box,point,Chat.Handle,panel,Chat.Handle,true,180)==null &&
             (press with { AtPoint=outside }).Observe(Chat,box,outside,Chat.Handle,panel,panel,true,100)==null,
             "无按下、松开、超时、切窗、遮挡、拖动、重绑及非输入区域必须拒绝。");
+    }
+
+    internal static void SameTickSidebarHandoff()
+    {
+        var sidebar=(nint)17;
+        var chat=Chat.Handle;
+        var other=(nint)91;
+        const long witness=15157;
+        // Native trace: the side panel became foreground *between* checks,
+        // age=78ms. Its timestamp remains 15157, even after parking.
+        bool ParkAtFailure(nint before,nint failed,nint after,long now,bool geometry=true,
+            bool binding=true,bool visible=true,long evidence=witness) =>
+            WeChatQaSamples.CanParkFreshProofOnOwnSidebar(before,failed,after,chat,sidebar,geometry,binding,visible,evidence,now);
+        bool Park(nint before,nint after,long now,bool binding=true,bool visible=true,long evidence=witness) =>
+            ParkAtFailure(before,sidebar,after,now,binding:binding,visible:visible,evidence:evidence);
+        Check(Park(chat,sidebar,15235) && Park(chat,sidebar,witness+1000),"合法交接应与秒内的侧栏初次采样一致。");
+        Check(!Park(chat,sidebar,witness+1001) && !Park(chat,sidebar,15235,evidence:-1) &&
+            !Park(chat,sidebar,witness-1), "不能因交接刷新或倒拨光标凭证。");
+        Check(!Park(chat,other,15235) && !Park(chat,0,15235) && !Park(chat,chat,15235) &&
+            !Park(other,sidebar,15235) && !Park(sidebar,sidebar,15235) &&
+            !Park(chat,sidebar,15235,binding:false) && !Park(chat,sidebar,15235,visible:false),
+            "只保留同一微信窗口变为本侧栏的有时限凭证，不保留换窗、侧栏不可见或解绑。");
+        Check(!ParkAtFailure(chat,other,sidebar,15235) && !ParkAtFailure(chat,0,sidebar,15235) &&
+            !ParkAtFailure(chat,sidebar,sidebar,15235,geometry:false) &&
+            !ParkAtFailure(chat,sidebar,other,15235), "失败的那次取样不是本侧栏、或几何已变时，后续回本侧栏也不得修复旧证据。");
+        // Parking did not invoke anything. On real explicit double-click the
+        // existing ReturnFromSidebar still requires verified target focus,
+        // rather than treating a valid lease as a write or send grant.
+        foreach (var next in new[]{chat,other})
+        {
+            var active=sidebar;
+            int requests=0;
+            bool regained=WeChatDraftQa.ReturnFromSidebar(sidebar,chat,()=>Park(chat,sidebar,15235),
+                ()=>active,hwnd=>{Check(hwnd==chat,"不得请求其它窗口。");active=next;requests++;return true;},
+                _=>throw new InvalidOperationException("不能添加一次回窗重试。")).GetAwaiter().GetResult();
+            Check(regained==(next==chat) && requests==1,"回到其它窗口时即使原凭证没到期也必须拒绝。");
+        }
     }
 
     internal static void TimedProof()
@@ -230,6 +267,106 @@ internal static class DraftFocusChecks
             Check(!WeChatMixedCaret.HasVisibleCaret(pixels,width,132),"多个光标未拒绝");
         }
         Check(!WeChatMixedCaret.HasVisibleCaret(new int[1112*132],1112,132),"未拒绝超限画面");
+        var owned=new System.Drawing.Rectangle(305,699,453,176);
+        var near=WeChatMixedCaret.NearPressArea(owned,707,745);
+        Check(near is {} contained && owned.Contains(contained) && contained.Contains(707,745) &&
+            WeChatMixedCaret.NearPressArea(owned,304,745)==null &&
+            WeChatMixedCaret.NearPressArea(owned,707,697)==null &&
+            WeChatMixedCaret.NearPressArea(owned,707,875)==null,
+            "只有在本微信输入区内的真实点击可以缩小复核范围，不能扫到其他控件。");
+    }
+
+    internal static void OwnPanelArrowWitness()
+    {
+        var box=new DesktopLink.Rect{Left=12,Top=5,Right=804,Bottom=949};
+        var header=new byte[]{12,45,31};
+        var point=new WeChatDraftQa.Point{X=520,Y=733};
+        nint panel=95,editor=61;
+        var witness=new ArrowComposerWitness(Chat,box,header,editor,point,109);
+        Check(!witness.CanReturn(Chat,panel,panel,box) &&
+            witness.Reproof(Chat,box,header,editor) &&
+            !witness.Reproof(Chat,box,new byte[]{12,45,32},editor) &&
+            !witness.Reproof(Chat,box,header,editor+1),"只有现有的原微信输入框可以交回，不能借用外窗或变化的会话。");
+        var parked=witness.Park(Chat,Chat.Handle,panel,panel,box);
+        var moved=box; moved.Left++;
+        Check(parked!=null && parked.CanReturn(Chat,panel,panel,box) &&
+            !parked.CanReturn(Chat,105,panel,box) &&
+            !parked.CanReturn(Chat with { },panel,panel,box) &&
+            !parked.CanReturn(Chat,panel,panel,moved) &&
+            witness.Park(Chat,105,panel,panel,box)==null &&
+            witness.Park(Chat,Chat.Handle,panel,105,box)==null,
+            "只能由原微信直接交到本侧栏。前台、尺寸或绑定变化后不允许借用；停留多久不是许可依据。");
+        var pending=new WeChatDraftQa.ComposerPress(Chat,box,header,400,editor,WideCaret:true,
+            EditorPointer:point,ReturnFromOwnPanel:true);
+        Check(pending.MayReturnFromOwnPanel && pending.Confirm(Chat,box,header,1300,true,false,true,editor:editor)==true &&
+            pending.Confirm(Chat,box,header,1300,false,false,true,true,editor)==null &&
+            pending.Confirm(Chat,box,header,1300,true,false,true,editor:editor+1)==null &&
+            (pending with {EditorPointer=null}).MayReturnFromOwnPanel==false,
+            "侧栏只能交回原框；只有回到原前台且原输入框光标确证后才能写入。");
+
+        // A logical conversation can change under the same exact window
+        // and input-owner handles. Reject A's old evidence without rejecting
+        // a new explicit arrow in a legitimately focused B.
+        byte[] secondTitle={9,17,23};
+        var secondPointer=new WeChatDraftQa.Point{X=625,Y=749};
+        Check(pending.ArrowPointerFor(Chat,box,header,editor,600) is {X:520,Y:733} &&
+            pending.ArrowPointerFor(Chat,box,secondTitle,editor,600)==null &&
+            pending.ArrowPointerFor(Chat,box,header,editor+1,600)==null &&
+            pending.ArrowPointerFor(Chat,moved,header,editor,600)==null &&
+            pending.ArrowPointerFor(Chat,box,header,editor,2500)==null,
+            "An earlier physical hint cannot cross a live chat, control, frame or deadline.");
+
+        // Selecting a conversation can give focus to B while the pointer
+        // stays in the chat list. Only a verified full-pane caret can create
+        // that passive source. A stale/near-pointer result is insufficient.
+        Check(ArrowComposerWitness.FromOwnedCaret(Chat,box,secondTitle,editor,null,109,false,true)==null &&
+            ArrowComposerWitness.FromOwnedCaret(Chat,box,secondTitle,editor,null,109,false,false)==null &&
+            ArrowComposerWitness.FromOwnedCaret(Chat,box,secondTitle,0,null,109,true,false)==null &&
+            ArrowComposerWitness.FromOwnedCaret(Chat,box,secondTitle,editor,secondPointer,109,false,true) != null,
+            "No cursor location or nearby mark can authorize a passively owned composer.");
+        var passive=ArrowComposerWitness.FromOwnedCaret(Chat,box,secondTitle,editor,null,109,true,false);
+        var passiveParked=passive?.Park(Chat,Chat.Handle,panel,panel,box);
+        Check(passiveParked is {Pointer:null} && passiveParked.CanReturn(Chat,panel,panel,box) &&
+            !passiveParked.CanReturn(Chat,105,panel,box) &&
+            !passiveParked.Reproof(Chat,box,header,editor),
+            "A passively witnessed current composer can park, but only across its own exact panel transition.");
+        var passivePress=new WeChatDraftQa.ComposerPress(Chat,box,secondTitle,650,editor,
+            WideCaret:true,ReturnFromOwnPanel:true,PassiveArrowCaret:true);
+        Check(passivePress.MayReturnFromOwnPanel &&
+            passivePress.Confirm(Chat,box,secondTitle,720,true,false,false,editor:editor)==false &&
+            passivePress.Confirm(Chat,box,header,720,true,false,true,editor:editor)==null &&
+            passivePress.Confirm(Chat,box,secondTitle,720,true,false,true,editor:editor+1)==null &&
+            passivePress.Confirm(Chat,box,secondTitle,720,true,false,true,editor:editor)==true,
+            "A blink, old title or other native focus cannot grant fill after the passive return.");
+
+        var second=new WeChatDraftQa.ComposerPress(Chat,box,secondTitle,650,editor,WideCaret:true,
+            EditorPointer:secondPointer);
+        Check(parked!.Reproof(Chat,box,secondTitle,editor)==false &&
+            second.Confirm(Chat,box,secondTitle,720,true,false,true,editor:editor)==true &&
+            second.Confirm(Chat,box,secondTitle,720,true,false,true,editor:editor+1)==null,
+            "A fresh current chat can be proved, but the previous parked source cannot adopt it.");
+
+        byte[] visible=secondTitle;
+        int submissions=0;
+        bool BoundAtClick()=>second.Confirm(Chat,box,visible,740,true,false,true,editor:editor)==true;
+        var afterSwitch=new WeChatArrowTrial.Pending(BoundAtClick,()=>{
+            submissions++;
+            return WeChatArrowOutcome.Requested;
+        });
+        afterSwitch.PrefillAccepted();
+        visible=header;
+        Check(afterSwitch.Finish(true,BoundAtClick)==WeChatArrowOutcome.DraftOnly && submissions==0,
+            "A switch after the B arrow click cannot submit to A even if handle and editor coincide.");
+        visible=secondTitle;
+        Check(afterSwitch.Finish(true,BoundAtClick)==WeChatArrowOutcome.NoPrefill && submissions==0,
+            "Returning to B never replays the already consumed arrow.");
+        var newClick=new WeChatArrowTrial.Pending(BoundAtClick,()=>{
+            submissions++;
+            return WeChatArrowOutcome.Requested;
+        });
+        newClick.PrefillAccepted();
+        Check(newClick.Finish(true,BoundAtClick)==WeChatArrowOutcome.Requested && submissions==1,
+            "A fresh explicit arrow in the currently proved composer submits once.");
     }
 
     internal static void ForegroundAfterSend()
@@ -371,9 +508,32 @@ internal static class DraftFocusChecks
         }
     }
 
-    internal static void Routed(string root,bool retry)
+    internal static void NativeEditorObservationHandoff()
     {
-        var store=new LibraryStore(Path.Combine(root,"focus-"+retry));
+        var sidebar=(nint)17;
+        var chat=Chat.Handle;
+        var other=(nint)91;
+        const long evidence=29391;
+        const long observed=29828;
+        bool CanRetain(WeChatDraftQa.EditorOwnerProbe sample,nint current,long at=observed) =>
+            sample.UnreadOnOwnSidebar(sidebar) &&
+            WeChatQaSamples.CanParkFreshProofOnOwnSidebar(chat,sample.ObservedForeground,current,
+                chat,sidebar,true,true,true,evidence,at);
+        var skipped=new WeChatDraftQa.EditorOwnerProbe(WeChatDraftQa.EditorOwnerProbeKind.NotForeground,sidebar,0);
+        Check(CanRetain(skipped,sidebar) && CanRetain(skipped,sidebar,evidence+1000),
+            "标题通过后在读取输入归属前切到侧栏，只保留旧 1 秒凭证。");
+        Check(!CanRetain(skipped,sidebar,evidence+1001) && !CanRetain(skipped,0) && !CanRetain(skipped,other),
+            "本次侧栏取样不能挽回超时或事后跳到其他窗口。");
+        foreach (var kind in Enum.GetValues<WeChatDraftQa.EditorOwnerProbeKind>().Where(k=>k!=skipped.Kind))
+            Check(!CanRetain(skipped with { Kind=kind },sidebar),"实际归属检测失败时不得因为后来切到侧栏保留旧凭证："+kind);
+        foreach (var active in new[]{(nint)0,other,chat})
+            Check(!CanRetain(skipped with { ObservedForeground=active },sidebar),"其他/未知前台不能在之后的侧栏取样恢复。");
+        Check(!CanRetain(skipped with {Editor=other},sidebar),"得到不同的输入框句柄不能作为未读取。");
+    }
+
+    internal static void Routed(string root,bool retry,bool? replayRebindBetweenClicks=null)
+    {
+        var store=new LibraryStore(Path.Combine(root,"focus-"+retry+"-"+replayRebindBetweenClicks));
         var parent=store.Data.Categories[0];
         const string message="合成验收 02🙂\r\nhttps://example.invalid/check?a=2&b=3";
         Entry Add(string title,string body) => store.SaveEntry(new Entry{ Title=title, CategoryId=parent.Id,
@@ -395,6 +555,38 @@ internal static class DraftFocusChecks
             var second=(ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(two);
             list.SelectedItem=one;
             string Notice()=>window.NoticeText.Text;
+            if(replayRebindBetweenClicks is bool rebind)
+            {
+                // Native QA trace: Ready at 35891, first click at 36250,
+                // second at 36391; the check at each click reported NoBinding.
+                // The fixture injects that missing proof. It does not claim
+                // to recreate the native cause that revoked it.
+                draft.Focus=true;
+                draft.GestureEpoch=9;
+                window.FreshComposerObserved(Chat);
+                draft.Focus=false;
+                draft.GestureEpoch=10;
+                draft.GestureBlock=WeChatDraftQa.RetryHint;
+                Down(first,1,359);
+                Check(Notice()=="" && draft.Inputs.Count==0,"首个未绑定点击不应自动填入或先行误报。");
+                if(rebind)
+                {
+                    draft.Focus=true; draft.GestureEpoch=11;
+                    window.FreshComposerObserved(Chat);
+                }
+                Down(first,2,500);
+                Check(draft.Checked==2 && draft.Inputs.Count==0 && Notice().Contains("未填入") && Notice().Contains("未发送"),
+                    "一对点击不能借中途获取的证据或未绑定的旧证据派发。");
+                draft.Focus=true; draft.GestureEpoch=12;
+                window.FreshComposerObserved(Chat);
+                Down(first,2,541);
+                Check(draft.Inputs.Count==0,"重获光标或收到晚到的第二击不能重放旧话术。");
+                draft.Finish.SetResult(true);
+                Down(second,1,650); Down(second,2,790);
+                Check(draft.Inputs.SequenceEqual(new[]{message}) && Notice().Contains("未发送") && !Notice().Contains("未填入"),
+                    "新证据和新双击恢复后，应只填一次新选中的话术。");
+                return;
+            }
             if (!retry)
             {
                 Down(first,1);

@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -113,6 +114,74 @@ internal static class SidebarChecks
         Require(w.BottomSearch.Visibility==Visibility.Visible && Walk(w.BottomToolbar).OfType<Button>().Count(b=>b.Visibility==Visibility.Visible)==3 &&
             Walk(w.BottomToolbar).OfType<Button>().All(b=>!Equals(b.Content,"\uE8A7")), "底部工具栏保留了多余贴靠设置键。");
     },Preferences.WisteriaTheme);
+
+    internal static void GroupSearch(string root) => WithWindow(Path.Combine(root,"group-search"),(w,store) =>
+    {
+        const string keyword = "年会报价";
+        var sales = new SpeechGroup { Name="活动销售" };
+        var empty = new SpeechGroup { Name="空组" };
+        var first = new Category { Name="接待", GroupId=sales.Id };
+        var second = new Category { Name="产品", GroupId=sales.Id };
+        var left = new Category { Name="附件", ParentId=first.Id };
+        var right = new Category { Name="附件", ParentId=second.Id };
+        var other = new Category { Name=first.Name, GroupId=store.Data.Groups[0].Id };
+        Entry Row(Category category, int order) => new() { CategoryId=category.Id, Order=order, Title=keyword,
+            Parts=new() { new() { Text="答复 " + order } } };
+        var local = Row(store.Data.Categories[0],0);
+        var direct = Row(first,1);
+        var nested = Row(left,2);
+        var sibling = Row(second,3);
+        var cousin = Row(right,4);
+        cousin.Title = "附件说明";
+        cousin.Parts = new() { new() { Kind="image", Name=keyword+".png", Asset="example.png" } };
+        var removed = Row(second,5);
+        removed.DeletedAt = DateTime.Now;
+        store.Change(d => {
+            d.Groups.AddRange(new[] { sales, empty });
+            d.Categories.AddRange(new[] { first, second, left, right, other });
+            d.Entries = new() { local, direct, nested, sibling, cousin, removed, Row(other,6) };
+        });
+        void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        void SwitchTo(SpeechGroup group) => Click(w.GroupRail.Children.OfType<Button>().Single(b=>Equals(b.Tag,group.Id)));
+        void Expect(params Entry[] hits) => Require(w.ShowingResults && w.ActiveEntryList==w.SearchResultsList &&
+            w.SearchResultsList.Items.Cast<Entry>().SequenceEqual(hits), "搜索结果漏掉本组话术或混入其他分组、回收站。");
+        w.ShowSavedEntry(direct.Id);
+        var original = w.EntryList.ItemsSource;
+        w.SearchBox.Text = keyword;
+        Expect(direct,nested,sibling,cousin);
+        Render(w.RootLayout,Path.Combine(root,"search-group.png"),340,600);
+        Require(ReferenceEquals(original,w.EntryList.ItemsSource) && w.EntryList.Items[0] is SpeechGroupHeader { Expanded:false }
+            && ReferenceEquals(w.EntryList.SelectedItem,direct) && cousin.SearchSummary=="【图】" &&
+            Walk(w.SearchResultsList).OfType<TextBlock>().Any(t=>t.Name=="ResultNumber" && t.Text=="4."),
+            "跨分类搜索改变了底层折叠、选择或结果编号。");
+        w.CategoryFilter.SelectedValue = right.Id;
+        Expect(direct,nested,sibling,cousin);
+        w.SearchBox.Text = "产品 附件";
+        Expect(cousin);
+        w.CategoryFilter.SelectedValue = "trash";
+        w.SearchBox.Text = keyword;
+        Expect(removed);
+        w.CategoryFilter.SelectedValue = second.Id;
+        Expect(direct,nested,sibling,cousin);
+        Click(w.SearchEye);
+        Click(w.SearchEye);
+        Require(store.Data.Settings.SearchHistory.SequenceEqual(new[] {keyword}),"搜索记录丢失。");
+        w.SearchBox.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,0,MouseButton.Left)
+            { RoutedEvent=UIElement.PreviewMouseLeftButtonUpEvent });
+        w.RootLayout.UpdateLayout();
+        Click(Walk(w.HistoryCard).OfType<Button>().Single(b=>Equals(b.Content,keyword)));
+        Expect(direct,nested,sibling,cousin);
+        Click(w.TextTab);
+        Require(!w.ShowingResults && w.SearchBox.Text.Length==0,"换组后残留旧结果。");
+        w.SearchBox.Text = keyword;
+        Expect(local);
+        SwitchTo(empty);
+        w.SearchBox.Text = keyword;
+        Expect();
+        SwitchTo(sales);
+        w.SearchBox.Text = keyword;
+        Expect(direct,nested,sibling,cousin);
+    });
 
     internal static void PromptThemes(string root) => WithWindow(Path.Combine(root,"prompt-theme"),(w,store) =>
     {

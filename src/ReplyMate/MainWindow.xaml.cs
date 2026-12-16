@@ -49,6 +49,10 @@ public partial class MainWindow : Window
     Entry? Selected => ActiveEntryList.SelectedItem as Entry;
     string CurrentCategory => CategoryFilter.SelectedValue as string ?? "all";
     public MainWindow(LibraryStore store, bool enableWeChatQa = false, bool visibleDraftTrial = false, bool attachmentTrial = false, bool portableWechatText = false)
+        : this(store,enableWeChatQa,visibleDraftTrial,attachmentTrial,portableWechatText,null)
+    { }
+    internal MainWindow(LibraryStore store,bool enableWeChatQa,bool visibleDraftTrial,bool attachmentTrial,bool portableWechatText,
+        WeChatSendShortcut? trialShortcut)
     {
         enableLocalQaMenu = enableWeChatQa || visibleDraftTrial;
         this.store = store; this.portableWechatText = portableWechatText; this.attachmentTrial = visibleDraftTrial && attachmentTrial; InitializeComponent();
@@ -56,13 +60,19 @@ public partial class MainWindow : Window
         dockWidth = new DockWidthPreference(Width);
         windowHeight = new WindowHeightPreference(Height);
         quickSend = new QuickSendGesture(() => target, () => store.Data, chat => chat.ComposerFocused, () => Environment.TickCount64, FileHelperGuard.VerifiedWindowsEndpoint);
+        retainArrowTrialNotice=trialShortcut!=null;
+        if (portableWechatText)
+            ordinaryArrow=new(()=>trialShortcut ?? WeChatArrowTrial.Configured(store.Data.Settings.WeChatArrowShortcut),
+                ()=>target,()=>store.Data,()=>Environment.TickCount64,()=>weChatQa,store.AssetPath,
+                trialShortcut==null ? null : part=>PdfDraft.Prepare(store,part));
         // Handle the send affordance before row selection, dragging or the portable draft gesture.
         EntryList.PreviewMouseLeftButtonDown += QuickSendArrow_Down;
         EntryList.PreviewMouseLeftButtonUp += QuickSendArrow_Up;
         RefreshCategories(FirstRootCategoryId()); ready = true; SetupOptimizationInteractions();
         SetupSearchResults(enableWeChatQa || visibleDraftTrial || portableWechatText); Refresh();
         RootLayout.SizeChanged += (_, _) => UpdateDensity();
-        SourceInitialized += (_, _) => { handle = new WindowInteropHelper(this).Handle; HwndSource.FromHwnd(handle)?.AddHook(WndProc); RegisterKeys(); if (enableWeChatQa || visibleDraftTrial || portableWechatText) { weChatQa = new WeChatDraftQa(handle, enableWeChatQa, portableWechatText, ObserveDockCandidate); weChatQa.FreshComposer+=FreshComposerObserved; listDraft=weChatQa; QaTextButton.Visibility = enableWeChatQa ? Visibility.Visible : Visibility.Collapsed; ConfirmTrialChat.Visibility = (visibleDraftTrial && !portableWechatText) ? Visibility.Visible : Visibility.Collapsed; } };
+        SourceInitialized += (_, _) => { handle = new WindowInteropHelper(this).Handle; HwndSource.FromHwnd(handle)?.AddHook(WndProc); RegisterKeys(); if (enableWeChatQa || visibleDraftTrial || portableWechatText) { weChatQa = new WeChatDraftQa(handle, enableWeChatQa, portableWechatText, ObserveDockCandidate, useQaArrowClipboard:trialShortcut!=null,
+            enableArrowHandoff:()=>trialShortcut!=null || WeChatArrowTrial.Configured(store.Data.Settings.WeChatArrowShortcut)!=null); weChatQa.FreshComposer+=FreshComposerObserved; listDraft=weChatQa; QaTextButton.Visibility = enableWeChatQa ? Visibility.Visible : Visibility.Collapsed; ConfirmTrialChat.Visibility = (visibleDraftTrial && !portableWechatText) ? Visibility.Visible : Visibility.Collapsed; } };
         timer.Tick += Tick;
         dingIntentTimer.Tick += (_,_) => ObserveDingClick();
         dingIntentTimer.Start();
@@ -91,9 +101,10 @@ public partial class MainWindow : Window
             };
             PreviewMouseDown+=(_,e)=>{
                 if (e.ChangedButton!=MouseButton.Left || e.ClickCount is not (1 or 2) || busy || modal ||
-                    dragInProgress || IsQuickSendArrow(e.OriginalSource) ||
+                    dragInProgress || IsQuickSendArrow(e.OriginalSource) && !IsOrdinaryArrow ||
                     RoutedRow(ActiveEntryList,e.OriginalSource as DependencyObject)?.Content is not Entry valid ||
-                    GuardedRowText(valid)==null || !store.Data.Entries.Contains(valid))
+                    GuardedRowText(valid)==null && (!IsOrdinaryArrow || !IsQuickSendArrow(e.OriginalSource) ||
+                        !WeChatArrowPayload.Eligible(valid,store.AssetPath)) || !store.Data.Entries.Contains(valid))
                     listDraft?.CancelAppend();
             };
         }
@@ -556,7 +567,7 @@ public partial class MainWindow : Window
     void Bind(TargetWindow t, bool keepVerifiedQa = false)
     {
         if (!keepVerifiedQa && target != null && (target.Handle != t.Handle || target.ProcessId != t.ProcessId))
-        { weChatQa?.Disarm(); qaGesture.Reset(); }
+        { DraftTrace.Mark(DraftEvent.BindingDifferentDock); weChatQa?.Disarm(); qaGesture.Reset(); }
         if (target == null && DesktopLink.GetWindowRect(handle, out var freeBounds))
             preDockPosition = new System.Drawing.Point(freeBounds.Left, freeBounds.Top);
         dingIntent.Clear(); dingConversation = null; dingComposerBounds = System.Windows.Rect.Empty;
@@ -578,6 +589,7 @@ public partial class MainWindow : Window
     }
     void Detach()
     {
+        DraftTrace.Mark(DraftEvent.BindingDetached);
         weChatQa?.Disarm(); qaGesture.Reset();
         dingIntent.Clear(); dingConversation = null; dingComposerBounds = System.Windows.Rect.Empty;
         quickSend.Cancel();
@@ -668,7 +680,7 @@ public partial class MainWindow : Window
     string? GuardedRowText(Entry? row)
     {
         if (!portableWechatText) return WeChatQaSamples.DoubleClickDraft(store.Data.Settings.DoubleClickAction,row);
-        return target?.AppName == "微信" && composer == null
+        return target?.AppName == "微信" && (composer == null || quickSend.HasVerifiedCompose(target))
             ? WeChatQaSamples.PreviewDraft(store.Data.Settings.DoubleClickAction,row) : null;
     }
 
@@ -717,6 +729,7 @@ public partial class MainWindow : Window
         {
             DraftTrace.Mark(row.IsNestedInList ? DraftEvent.FirstNested : DraftEvent.FirstDirect);
             firstDraftReady=listDraft.QaFirstClickAllowed();
+            WeChatArrowTrace.Mark(firstDraftReady ? ArrowStage.DoubleClickFirstReady : ArrowStage.DoubleClickFirstBlocked);
             firstDraftEpoch=listDraft.GestureEpoch;
             if (firstDraftReady) listDraft.RowPress(row.Id,e.Timestamp);
         }
@@ -731,6 +744,7 @@ public partial class MainWindow : Window
         var currentReady=listDraft.QaSecondClickAllowed(row.Id,e.Timestamp);
         if (!firstDraftReady || !currentReady || firstDraftEpoch!=listDraft.GestureEpoch)
         {
+            WeChatArrowTrace.Mark(ArrowStage.DoubleClickSecondBlocked);
             listDraft.CancelAppend();
             if (firstDraftReady!=currentReady || firstDraftEpoch!=listDraft.GestureEpoch)
                 DraftTrace.Mark(DraftEvent.PairChanged);
@@ -739,11 +753,12 @@ public partial class MainWindow : Window
             Status(portableWechatText && reason==WeChatDraftQa.RetryHint ? RetryNotice : reason + "，未填入、未发送。");
             return;
         }
+        WeChatArrowTrace.Mark(ArrowStage.DoubleClickSecondReady);
         // Hide any previous result BEFORE the asynchronous clipboard handoff.
         ClearActionNotice();
         if (attachment != null) await QaFillAttachment(attachment);
         else if (mixed) await QaFillMixed(row);
-        else if (text != null) await QaFill(text, fromListGesture: true, doubleClicked:true);
+        else if (text != null) await QaFill(text, fromListGesture: true, doubleClicked:true, verifiedRow:row);
     }
     async void Entry_DoubleClick(object sender, MouseButtonEventArgs e)
     {
@@ -822,11 +837,12 @@ public partial class MainWindow : Window
     });
     async void QaText_Click(object sender, RoutedEventArgs e) => await QaFill();
     bool SupportsMixedGesture(Entry row) => portableWechatText && weChatQa!=null && target?.AppName=="微信" &&
-        store.Data.Settings.DoubleClickAction=="fill" && WechatMixedDraft.IsImageDraftCandidate(row);
+        store.Data.Settings.DoubleClickAction=="fill" && (WechatMixedDraft.IsImageDraftCandidate(row) || PdfDraft.IsCandidate(row));
 
     async Task QaFillMixed(Entry row)
     {
         if (weChatQa==null || busy || modal || !SupportsMixedGesture(row)) return;
+        if (PdfDraft.IsCandidate(row)) { await QaFillPdf(row,weChatQa); return; }
         busy=true;
         try
         {
@@ -838,14 +854,16 @@ public partial class MainWindow : Window
             }
             bool attempted=await weChatQa.TryFillMixed(()=>WechatMixedDraft.Prepare(row,store.AssetPath),()=>ReferenceEquals(selectedTarget,target) &&
                 !modal && row.DeletedAt==null && !dragInProgress);
-            Status(WechatMixedDraft.Notice(row,attempted,weChatQa.ClipboardBlock));
+            Status(DraftClipboardPermit.Notice(WechatMixedDraft.Notice(row,attempted,weChatQa.ClipboardBlock),
+                weChatQa.ClipboardBlock,weChatQa.LastClipboardPermit));
         }
         catch(Exception ex) when(ex is InvalidDataException or IOException or NotSupportedException or InvalidOperationException or ArgumentException or UnauthorizedAccessException)
         { Status("图文未填入：" + (ex is InvalidDataException ? ex.Message : "有图片无法读取，请检查这个话术里的图片。") + " 未发送。"); }
         finally { busy=false; }
     }
 
-    async Task QaFill(string text = WeChatQaSamples.ButtonText, bool fromListGesture = false, bool doubleClicked=false)
+    async Task QaFill(string text = WeChatQaSamples.ButtonText, bool fromListGesture = false, bool doubleClicked=false,
+        Entry? verifiedRow=null)
     {
         if (listDraft == null || busy || modal) return;
         busy = true;
@@ -854,17 +872,35 @@ public partial class MainWindow : Window
             var guard=listDraft;
             var destination=target;
             DraftTrace.Mark(DraftEvent.Filling);
+            if (doubleClicked && fromListGesture && verifiedRow!=null && destination!=null &&
+                quickSend.HasVerifiedCompose(destination))
+            {
+                var epoch=guard.GestureEpoch;
+                bool filled=await quickSend.PrefillCurrent(destination,verifiedRow,text,()=>
+                    ReferenceEquals(listDraft,guard) && epoch==guard.GestureEpoch &&
+                    store.Data.Settings.DoubleClickAction=="fill");
+                // Never try the optically guarded path again after the verified
+                // provider may already have staged some or all of the content.
+                Status(filled ? "已核对话术已填入，未发送。" : "未能核对填入结果，未发送。请检查当前草稿。");
+                return;
+            }
+            if (doubleClicked) WeChatArrowTrace.Mark(ArrowStage.DoubleClickFillStarted);
             bool attempted = doubleClicked ? await guard.TryDoubleClick(text) : await guard.TryFill(text, fromListGesture);
+            if (doubleClicked) WeChatArrowTrace.Mark(attempted ? ArrowStage.DoubleClickFillReturned :
+                guard.ClipboardBlock==PreviewClipboard.Unsupported ? ArrowStage.DoubleClickClipboardUnsupported :
+                ArrowStage.DoubleClickFillBlocked);
             DraftTrace.Mark(attempted ? DraftEvent.Attempted :
                 WeChatQaClipboard.Unconfirmed(guard.ClipboardBlock)
                     ? DraftEvent.Unconfirmed : DraftEvent.Blocked);
-            if (guard.ClipboardBlock != PreviewClipboard.RestoreIssue &&
+            var permit=doubleClicked ? (guard as WeChatDraftQa)?.LastClipboardPermit : null;
+            if (guard.ClipboardBlock != PreviewClipboard.RestoreIssue && permit?.Discarded!=true &&
                 (!ReferenceEquals(listDraft,guard) || !ReferenceEquals(target,destination))) return;
             // A native dispatch count confirms delivery to Windows, not exact draft contents.
-            Status(attempted ? "请核对消息输入框，未发送。" :
+            string message=attempted ? "请核对消息输入框，未发送。" :
                 WeChatQaClipboard.Unconfirmed(guard.ClipboardBlock)
                     ? guard.ClipboardBlock + "，未发送。" :
-                (guard.ClipboardBlock ?? "未核对到测试窗口和光标") + "，未填入、未发送。");
+                (guard.ClipboardBlock ?? "未核对到测试窗口和光标") + "，未填入、未发送。";
+            Status(DraftClipboardPermit.Notice(message,guard.ClipboardBlock,permit));
         }
         finally { busy = false; }
     }
@@ -996,7 +1032,7 @@ public partial class MainWindow : Window
     void Settings_Click(object sender, RoutedEventArgs e) => OpenSettings();
     void OpenSettings(string initialPage="常用设置")
     {
-        modal = true; try { if (new SettingsDialog(store,()=>Guard(ImportTextTable),()=>Guard(ExportCsv),()=>Guard(Backup),()=>Guard(Restore),initialPage,()=>Guard(DownloadSpeechTemplate)) { Owner = this }.ShowDialog() == true) { ThemeResources.ApplyMain(this, store.Data.Settings.Theme); SyncCategoryRail(); SyncContentTabs(); FontSize = store.Data.Settings.SidebarFontSize; ApplyDockSettings(); UpdateDensity(); UpdateSearchVisibility(); Preview(); Status("设置已保存。"); RegisterKeys(); } } finally { modal = false; }
+        modal = true; try { if (new SettingsDialog(store,()=>Guard(ImportTextTable),()=>Guard(ExportCsv),()=>Guard(Backup),()=>Guard(Restore),initialPage,()=>Guard(DownloadSpeechTemplate),personalWeChatDrafts:portableWechatText) { Owner = this }.ShowDialog() == true) { ThemeResources.ApplyMain(this, store.Data.Settings.Theme); SyncCategoryRail(); SyncContentTabs(); FontSize = store.Data.Settings.SidebarFontSize; ApplyDockSettings(); UpdateDensity(); UpdateSearchVisibility(); Preview(); Status("设置已保存。"); RegisterKeys(); } } finally { modal = false; }
     }
     void RegisterKeys()
     {
@@ -1017,6 +1053,14 @@ public partial class MainWindow : Window
 
     IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg==0x0006) // WM_ACTIVATE: LOWORD(wParam) is activation state, lParam is the other top-level HWND
+        {
+            int state=(int)(wParam.ToInt64()&0xffff);
+            weChatQa?.ObserveArrowPanelActivation(state!=0,lParam);
+            if(IsOrdinaryArrow) WeChatArrowTrace.Mark(state==0 ? ArrowStage.ArrowPanelDeactivated : ArrowStage.ArrowPanelActivated);
+        }
+        if (IsOrdinaryArrow && msg is 0x0201 or 0x0202 or 0x0203)
+            WeChatArrowTrace.Mark(msg==0x0202 ? ArrowStage.ArrowPanelNativeUp : ArrowStage.ArrowPanelNativeDown);
         if (msg == 0x0231) // WM_ENTERSIZEMOVE
         {
             var size = CurrentWindowSize(hwnd);

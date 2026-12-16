@@ -15,6 +15,7 @@ internal static class WechatMixedDraft
 {
     internal record Part(string? Text,byte[]? Png);
     const int MaxParts=7;
+    const int MaxSteps=MaxParts*2-1; // Blank separators can occur between two pictures.
     const int MaxEncoded=9*1024*1024;
     const int MaxSource=20*1024*1024;
     internal static bool IsImageDraftCandidate(Entry e) =>
@@ -50,9 +51,40 @@ internal static class WechatMixedDraft
             if(encoded>MaxEncoded) throw new InvalidDataException("图片合计大小超过 9 MB。");
             ordered.Add(new(null,buffer.ToArray()));
         }
-        return ordered;
+        return WithParagraphs(e.Parts,ordered);
     }
-    internal static async Task<string?> Fill(IReadOnlyList<Part> ordered,nint sidebar,Func<bool> safe,Func<bool> caret,Func<bool> continuationCaret)
+
+    internal static IReadOnlyList<Part> WithParagraphs(IReadOnlyList<ContentPart> source,IReadOnlyList<Part> ordered)
+    {
+        var output=new List<Part> {ordered[0]};
+        for (int i=1;i<ordered.Count;i++)
+        {
+            var left=output[^1];
+            var right=ordered[i];
+            int breaks=source[i].ParagraphsBefore;
+            // Old imports sometimes already carry the break as literal
+            // leading/trailing text. Do not create an extra blank line.
+            if (source[i].ParagraphBreaksBefore==null &&
+                (left.Text?.EndsWith('\n')==true || left.Text?.EndsWith('\r')==true ||
+                right.Text?.StartsWith('\n')==true || right.Text?.StartsWith('\r')==true)) breaks=0;
+            if (breaks!=0)
+            {
+                var separator=new string('\n',breaks);
+                if (left.Text!=null) output[^1]=left with {Text=left.Text+separator};
+                else if (right.Text!=null) right=right with {Text=separator+right.Text};
+                else output.Add(new(separator,null));
+            }
+            output.Add(right);
+        }
+        if(output.Any(x=>x.Text!=null && !CanUseImageBoundary(x.Text) && !WeChatQaSamples.CanUsePreviewText(x.Text)))
+            throw new InvalidDataException("其中一段文字超长或无法保留原格式。");
+        return output;
+    }
+
+    internal static bool CanUseImageBoundary(string text) => text.Length is >0 and <=100 &&
+        text.All(c=>c=='\n');
+    internal static async Task<string?> Fill(IReadOnlyList<Part> ordered,nint sidebar,Func<bool> safe,Func<bool> caret,
+        Func<bool> continuationCaret,DraftClipboardPermit? permit=null,MediaPasteObserver? observer=null)
     {
         var start=Environment.TickCount64;
         bool Interrupted()=>DesktopLink.KeyDown(1) || DesktopLink.KeyDown(2) || DesktopLink.KeyDown(0x10) || DesktopLink.KeyDown(0x11) ||
@@ -73,15 +105,30 @@ internal static class WechatMixedDraft
             if (Environment.TickCount64-start>180 || !safe()) return "鼠标未松开或会话已变化，未填入";
             await Task.Delay(15);
         }
-        var bus=new WinDraftClipboard(sidebar);
+        return await FillClipboard(ordered,new WinDraftClipboard(sidebar),Current,caret,continuationCaret,
+            Interrupted,DesktopLink.PasteQaText,Task.Delay,()=>Environment.TickCount64,permit,observer);
+    }
+
+    internal static async Task<string?> FillClipboard(IReadOnlyList<Part> ordered,IDraftClipboard bus,
+        Func<bool> current,Func<bool> caret,Func<bool> continuationCaret,Func<bool> interrupted,
+        Action paste,Func<int,Task> delay,Func<long> clock,DraftClipboardPermit? permit,
+        MediaPasteObserver? observer=null)
+    {
         var expectedClipboard=bus.Sequence;
         int dispatchedParts=0;
-        return await FillOrdered(ordered,Current,async part=>
+        return await FillOrdered(ordered,current,async part=>
         {
-            if(bus.Sequence!=expectedClipboard) return "剪贴板已变化，已停止";
+            if(bus.Sequence!=expectedClipboard || dispatchedParts>0 && bus.Owner!=bus.Window)
+                return "剪贴板已变化，已停止";
+            var packet=new MediaPastePacket(part.Png==null ? MediaPasteKind.Text : MediaPasteKind.Image,
+                dispatchedParts+1,ordered.Count);
             var r=await PreviewClipboard.PasteMixedPart(part.Text,part.Png,bus,
-                Current,dispatchedParts==0 ? caret : continuationCaret,Interrupted,DesktopLink.PasteQaText,Task.Delay,()=>Environment.TickCount64);
-            if(r==null) { expectedClipboard=bus.Sequence; dispatchedParts++; }
+                current,dispatchedParts==0 ? caret : continuationCaret,interrupted,paste,delay,clock,
+                dispatchedParts==0 ? permit : null,expectedClipboard,
+                dispatchedParts+1<ordered.Count ? sequence=>expectedClipboard=sequence : null,
+                observer==null ? null : ()=>observer.BeforeDispatch(packet),
+                observer==null ? null : ()=>observer.Accepted(packet));
+            if(r==null) dispatchedParts++;
             return r;
         });
     }
@@ -99,7 +146,7 @@ internal static class WechatMixedDraft
 
     internal static async Task<string?> FillOrdered(IReadOnlyList<Part> ordered,Func<bool> safe,Func<Part,Task<string?>> paste)
     {
-        if(ordered.Count is <1 or >MaxParts || !ordered.Any(p=>p.Png!=null) || ordered.Any(p=>(p.Text==null)==(p.Png==null)))
+        if(ordered.Count is <1 or >MaxSteps || !ordered.Any(p=>p.Png!=null) || ordered.Any(p=>(p.Text==null)==(p.Png==null)))
             return "图文格式未核对";
         for(int i=0;i<ordered.Count;i++)
         {

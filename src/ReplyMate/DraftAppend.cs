@@ -89,7 +89,7 @@ internal sealed record DraftSurface(int X,int Y,int Height,byte[] Ink,bool Blank
 }
 
 internal sealed class DraftAppend(TargetWindow owner,DesktopLink.Rect bounds,byte[] title,long epoch,
-    IntPtr focus,Rectangle area,DraftSurface before,long now)
+    IntPtr focus,Rectangle area,DraftSurface before,long now,bool endsWithNonWhitespace=false)
 {
     internal readonly Rectangle Area=area;
     internal readonly long Started=now;
@@ -194,7 +194,28 @@ internal sealed class DraftAppend(TargetWindow owner,DesktopLink.Rect bounds,byt
     internal bool ConfirmSession(IntPtr current,byte[]? stamp,bool foreground,bool search)=>
         foreground && !search && Focused(current) && stamp!=null &&
         CryptographicOperations.FixedTimeEquals(title,stamp);
+    internal bool IsTailHit(int x,int y) => Ready && Result is { } end && Area.Contains(x,y) &&
+        x>=Area.X+end.X-3 && x<=Area.X+end.X+7 &&
+        y>=Area.Y+end.Y-2 && y<=Area.Y+end.Y+end.Height+1;
+    internal bool ConfirmTailPress(DraftSurface? nowVisible,long time)
+    {
+        // Never re-seed from a user draft or an edited/screen-shifted tail.
+        // The new physical click can attest only what the original write proved.
+        if (!Ready || Result?.Same(nowVisible)!=true || !Witness(nowVisible,time)) return false;
+        routedRow=null;
+        downTick=upTick=null;
+        downTime=-1;
+        ownSidebar=sidebarPulse=false;
+        return true;
+    }
     internal bool Claim() { if (!Ready) return false; claimed=true; return true; }
+
+    // The next segment receives a single separator only when this ticket
+    // represents a completed, witnessed insertion from our own library.
+    // Do not retain the preceding text or infer anything from a user's draft.
+    internal string ContinuationText(string upcoming) =>
+        claimed && completed && !revoked && Result!=null && endsWithNonWhitespace &&
+        upcoming.Length!=0 && !char.IsWhiteSpace(upcoming[0]) ? " "+upcoming : upcoming;
     internal void Revoke()=>revoked=true;
     internal void Accepted(long time) => Inserted=time;
     internal void Complete(string? issue)
@@ -220,9 +241,30 @@ internal sealed class DraftAppend(TargetWindow owner,DesktopLink.Rect bounds,byt
     }
 }
 
+internal sealed class DraftTailPress(DraftAppend ticket,nint chat,nint sidebar,Point down,long started)
+{
+    internal DraftAppend Ticket {get;}=ticket;
+    bool foregroundSeen,released;
+    // true: released in this exact editor; false: wait on the real press;
+    // null: cancel. No waiting after outside actions, no synthesized presses.
+    internal bool? Observe(nint foreground,nint hit,Point point,bool pressed,long now)
+    {
+        if (chat==0 || sidebar==0 || chat==sidebar || hit!=chat || now<started || now-started>850 ||
+            Math.Abs((long)point.X-down.X)>3 || Math.Abs((long)point.Y-down.Y)>3 || released && pressed) return null;
+        if (!foregroundSeen && foreground==sidebar && pressed && now-started<=100) return false;
+        if (foreground!=chat) return null;
+        foregroundSeen=true;
+        if (pressed) return false;
+        released=true;
+        return true;
+    }
+    internal bool Released=>released;
+}
+
 internal sealed partial class WeChatDraftQa
 {
     DraftAppend? append;
+    DraftTailPress? tailPress;
     // No keyboard hooks or text collection. While a candidate is alive, a new
     // input timestamp without pointer motion must match an actual panel press.
     [StructLayout(LayoutKind.Sequential)] struct LastInput { public uint Size,Tick; }
@@ -260,6 +302,7 @@ internal sealed partial class WeChatDraftQa
 
     public void CancelAppend()
     {
+        tailPress=null;
         inputAt=0; cursorAt=default;
         if (append==null) return;
         DraftTrace.Mark(DraftEvent.AppendCancelled);
@@ -267,16 +310,35 @@ internal sealed partial class WeChatDraftQa
         append=null;
     }
 
-    // Focus must be owned by the same client, not a menu, popup or dialog.
-    IntPtr EditorOwner()
+    internal enum EditorOwnerProbeKind { BindingInvalid, NotForeground, ThreadChanged, NoGuiInfo, DifferentNativeControl, Read }
+    internal readonly record struct EditorOwnerProbe(EditorOwnerProbeKind Kind,nint ObservedForeground,nint Editor)
     {
-        if (!Current()) return IntPtr.Zero;
-        var thread=GetWindowThreadProcessId(target!.Handle,out var pid);
+        // Positive evidence means *this* sample saw the sidebar before touching
+        // native focus info. A later foreground read cannot undo a native denial.
+        internal bool UnreadOnOwnSidebar(nint sidebar) =>
+            Kind==EditorOwnerProbeKind.NotForeground && sidebar!=0 && ObservedForeground==sidebar && Editor==0;
+    }
+    IntPtr EditorOwner()=>ProbeEditorOwner().Editor;
+    // Focus must be owned by the same client, not a menu, popup or dialog.
+    EditorOwnerProbe ProbeEditorOwner()
+    {
+        if (!TargetMatches()) return new(EditorOwnerProbeKind.BindingInvalid,0,0);
+        return ProbeEditorOwner(target!,DesktopLink.GetForegroundWindow());
+    }
+
+    static EditorOwnerProbe ProbeEditorOwner(TargetWindow owner,nint foreground)
+    {
+        if (foreground!=owner.Handle) return new(EditorOwnerProbeKind.NotForeground,foreground,0);
+        var thread=GetWindowThreadProcessId(owner.Handle,out var pid);
+        if (thread==0 || pid!=owner.ProcessId) return new(EditorOwnerProbeKind.ThreadChanged,foreground,0);
         var info=new GuiThreadInfo { Size=(uint)Marshal.SizeOf<GuiThreadInfo>() };
-        return thread!=0 && pid==target.ProcessId && GetGUIThreadInfo(thread,ref info) &&
-            info.Active==target.Handle && info.Focus!=IntPtr.Zero && (info.Flags&0x1e)==0 &&
-            (info.Focus==target.Handle || GetAncestor(info.Focus,2)==target.Handle)
-            ? info.Focus : IntPtr.Zero;
+        if (!GetGUIThreadInfo(thread,ref info)) return new(EditorOwnerProbeKind.NoGuiInfo,foreground,0);
+        var latest=DesktopLink.GetForegroundWindow();
+        if (latest!=owner.Handle) return new(EditorOwnerProbeKind.NotForeground,latest,0);
+        return info.Active==owner.Handle && info.Focus!=IntPtr.Zero && (info.Flags&0x1e)==0 &&
+            (info.Focus==owner.Handle || GetAncestor(info.Focus,2)==owner.Handle)
+            ? new(EditorOwnerProbeKind.Read,foreground,info.Focus)
+            : new(EditorOwnerProbeKind.DifferentNativeControl,foreground,0);
     }
 
     static bool Interrupt()=>DesktopLink.KeyDown(2) || DesktopLink.KeyDown(4) ||
@@ -374,6 +436,53 @@ internal sealed partial class WeChatDraftQa
         return true;
     }
 
+    // Explicit click on the currently app-owned nonempty tail, not "a green
+    // pixel anywhere in the editor". With no matching ticket the existing
+    // empty-editor route still runs and retains its original narrow limits.
+    bool ObserveTailPress(bool pressed,nint foreground,long now)
+    {
+        if (tailPress==null)
+        {
+            if (!pressed || down || append is not {Ready:true} ticket || target is not {} bound ||
+                foreground!=bound.Handle && foreground!=sidebar || !AppendCurrent(ticket) ||
+                !ReferenceEquals(boundCandidate?.Invoke(foreground,true),bound) ||
+                !GetCursorPos(out var p) || !ticket.IsTailHit(p.X-origin.X,p.Y-origin.Y) ||
+                GetAncestor(WindowFromPoint(p),2)!=bound.Handle) return false;
+            tailPress=new(ticket,bound.Handle,sidebar,new(p.X,p.Y),now);
+            DraftTrace.Mark(DraftEvent.AppendTailPressed);
+        }
+        var gesture=tailPress;
+        var item=gesture.Ticket;
+        if (!AppendCurrent(item) || !GetCursorPos(out var cursor) ||
+            !InputUnchanged(!gesture.Released) ||
+            gesture.Observe(foreground,GetAncestor(WindowFromPoint(cursor),2),new(cursor.X,cursor.Y),pressed,now) is not bool ready)
+        {
+            DraftTrace.Mark(DraftEvent.AppendTailDenied);
+            Disarm();
+            return true;
+        }
+        if (!ready) return true;
+        if (!StillEditor(item))
+        {
+            DraftTrace.Mark(DraftEvent.AppendTailDenied);
+            Disarm();
+            return true;
+        }
+        var surface=ReadDraftBand(item.Area,out bool blinking);
+        if (surface==null && blinking) return true;
+        if (!StillEditor(item) || !item.ConfirmTailPress(surface,Environment.TickCount64))
+        {
+            DraftTrace.Mark(DraftEvent.AppendTailDenied);
+            Disarm();
+        }
+        else
+        {
+            tailPress=null;
+            DraftTrace.Mark(DraftEvent.AppendTailConfirmed,item.LastVisible);
+        }
+        return true;
+    }
+
     void ObserveAppend(bool pressed,IntPtr foreground,long now)
     {
         if (append is not {} item) return;
@@ -452,10 +561,11 @@ internal sealed partial class WeChatDraftQa
     }
 
     public bool QaFirstClickAllowed() =>
-        QaDoubleClickAllowed() || previewTextOnly && StartForegroundPair();
+        QaDoubleClickAllowed() || tailPress==null && previewTextOnly && StartForegroundPair();
 
     public bool QaDoubleClickAllowed()
     {
+        if (tailPress!=null) { GestureBlock=RetryHint; return false; }
         if (append is not {} item) return OriginalGesture();
         var active=DesktopLink.GetForegroundWindow();
         if (item.Ready && item.PanelCurrent(active==sidebar) && InputUnchanged(true) && AppendCurrent(item) && ReferenceEquals(boundCandidate?.Invoke(active,false),target) &&
@@ -467,15 +577,31 @@ internal sealed partial class WeChatDraftQa
         GestureBlock=RetryHint; return false;
     }
 
-    public async Task<bool> TryDoubleClick(string text)
+    public Task<bool> TryDoubleClick(string text)=>TryTextFromRow(text);
+
+    async Task<bool> TryTextFromRow(string text,NativeArrowWork? arrow=null)
     {
+        LastClipboardPermit=null;
         if (!previewTextOnly) return await TryFill(text,true);
         var prior=append;
-        if (!WeChatQaSamples.CanUsePreviewText(text) ||
+        if (tailPress!=null || !WeChatQaSamples.CanUsePreviewText(text) ||
             prior!=null && (!AppendCurrent(prior) || !prior.Claim()))
         { CancelAppend(); ClipboardBlock=RetryHint; return false; }
         if (prior!=null) DraftTrace.Mark(DraftEvent.AppendClaim);
+        // Use one ordinary space, not another clipboard action or a command
+        // key. This keeps an existing link readable without consuming the
+        // author's explicit whitespace or changing the text-only input path.
+        var draftText=prior?.ContinuationText(text) ?? text;
+        if (!WeChatQaSamples.CanUsePreviewText(draftText))
+        {
+            CancelAppend(); ClipboardBlock="话术加上分隔空格后超长";
+            return false;
+        }
         var owner=target;
+        var permit=LastClipboardPermit=!enterprise && owner?.AppName=="微信" && !WeChatQaClipboard.CanTypePreviewLine(text)
+            ? DraftClipboardPermit.CaptureForWeChat(new WinDraftClipboard(sidebar),owner.ProcessId,
+                arrow!=null && !useQaArrowClipboard ? DraftClipboardConsent.WeChatArrowCopyToken : DraftClipboardConsent.WeChatCopyToken,
+                arrow!=null && !useQaArrowClipboard ? ()=>null : DraftClipboardConsent.Token) : null;
         var title=proof;
         var box=rect;
         var epoch=GestureEpoch;
@@ -484,11 +610,13 @@ internal sealed partial class WeChatDraftQa
         void Seed(DraftSurface before,Rectangle area,IntPtr focus)
         {
             if (owner!=null && title!=null)
-                next=new(owner,box,title,epoch,focus,area,before,prior?.Started ?? Environment.TickCount64);
+                next=new(owner,box,title,epoch,focus,area,before,prior?.Started ?? Environment.TickCount64,
+                    !char.IsWhiteSpace(draftText[^1]));
         }
         void Accepted()
         {
             sent=true;
+            arrow?.Accepted();
             if (next==null || !InputUnchanged(true) || !next.Valid(target,rect,proof,GestureEpoch,Environment.TickCount64) ||
                 prior!=null && !ReferenceEquals(append,prior)) return;
             next.Accepted(Environment.TickCount64);
@@ -499,10 +627,11 @@ internal sealed partial class WeChatDraftQa
         {
             success=await TryFillCore((safe,visible)=>{
                 if (next==null) DraftTrace.Mark(DraftEvent.AppendNoSeed);
-                return WeChatQaClipboard.PastePreviewText(text,sidebar,
+                return WeChatQaClipboard.PastePreviewText(draftText,sidebar,
                     ()=>safe() && (sent || prior==null || AppendCurrent(prior)),visible,
-                    ()=>UsedDirectInput=true,Accepted,()=>next?.Revoke());
-            },true,prior,Seed);
+                    ()=>UsedDirectInput=true,Accepted,()=>next?.Revoke(),permit,
+                    arrow==null ? null : arrow.PacketBlock,reacquiredCaret:arrow?.ReacquiredComposer==true);
+            },true,prior,Seed,arrow);
             return success;
         }
         finally

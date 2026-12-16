@@ -149,6 +149,7 @@ public sealed class LibraryStore
             if (c.GroupId != null && !groupIds.Contains(c.GroupId)) throw new InvalidDataException("分类所在分组不存在。");
         }
         s.Theme = Preferences.NormalizeTheme(s.Theme);
+        if (WeChatArrowTrial.Configured(s.WeChatArrowShortcut)==null) s.WeChatArrowShortcut="off";
         if (s.DoubleClickAction is not ("fill" or "copy" or "preview")) s.DoubleClickAction = "preview";
         if (!double.IsFinite(s.Width) || !double.IsFinite(s.Height) || !double.IsFinite(s.Left) || !double.IsFinite(s.Top) || !double.IsFinite(s.FontSize)) throw new InvalidDataException("窗口设置无效。");
         s.Width = Math.Clamp(s.Width, 340, 700); s.Height = Math.Clamp(s.Height, 600, 1400); s.FontSize = Math.Clamp(s.FontSize, 12, 20);

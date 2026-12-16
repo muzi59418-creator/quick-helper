@@ -31,7 +31,24 @@ internal enum DraftEvent
     AppendSampleFailed, AppendStationaryOutside, AppendHeldTick, AppendAfterUpTick,
     AppendRoutedTick, AppendSidebarPulse, AppendPanelLost, AppendRowDown, AppendRowUp,
     AppendAwaitSecond, AppendPairedSecond, AppendUnpairedSecond, AppendPendingExpired,
-    ForegroundPairPending, ForegroundPairLost
+    ForegroundPairPending, ForegroundPairLost,
+    ClipboardScopedOwnerUnverified, ClipboardScopedShapeUnverified,
+    ClipboardScopedDisabled, ClipboardScopedOpenUnavailable, ClipboardScopedCaptured,
+    ClipboardScopedWaitingForPulse, ClipboardScopedInactiveSample, ClipboardScopedActiveSample,
+    ClipboardScopedPulseTimedOut, ClipboardScopedRecheckDenied, ClipboardScopedSwap,
+    BindingRearm, BindingDifferentDock, BindingDetached, BindingOtherWeChatWindow,
+    BindingActivationCheckFailed, BindingActivationOutside, BindingComposePointerUnavailable,
+    BindingComposePressReplaces, BindingDuringEditorCheckOwnSidebar, BindingDuringEditorCheckOther,
+    BindingDuringEditorCheckIdentity,
+    ForegroundPairPendingWork, ForegroundPairInterruption, ForegroundPairOwnSidebar,
+    ForegroundPairOtherWindow, ForegroundPairGeometryDenied, ForegroundPairNoFreshTitle,
+    ForegroundPairEditorEvidenceDenied,
+    PdfGestureEntered, PdfScopeDenied, PdfEditorUnconfirmed, PdfPreparationStarted,
+    PdfPreparationExpired, PdfEditorOrClipboardChanged, PdfBlankProofDenied, PdfPasteAttempt,
+    BindingParkedOwnSidebar, BindingParkedDuringEditorOwner,
+    BindingEditorOwnerBindingInvalid, BindingEditorOwnerSidebarUnparked, BindingEditorOwnerOtherForeground,
+    BindingEditorOwnerThreadChanged, BindingEditorOwnerNoGuiInfo, BindingEditorOwnerNativeMismatch, BindingEditorOwnerReadMismatch,
+    AppendTailPressed, AppendTailDenied, AppendTailConfirmed
 }
 
 internal static class DraftTrace
@@ -75,7 +92,13 @@ internal static class DraftTrace
 
     // The build switch alone is not opt-in. Only an explicitly marked and
     // isolated, extracted test package is eligible. Never create directories.
-    static StreamWriter? TryOpen(DirectoryInfo app)
+    static bool EmptyMarker(string path)
+    {
+        var file=new FileInfo(path);
+        return file.Exists && file.Length==0 && !file.Attributes.HasFlag(FileAttributes.ReparsePoint);
+    }
+
+    static DirectoryInfo? VerifiedTraceData(DirectoryInfo app)
     {
         try
         {
@@ -89,13 +112,40 @@ internal static class DraftTrace
                 live.Parent is not { } home || !home.Name.StartsWith("QuickHelper-QA",StringComparison.Ordinal))
                 return null;
             var data=new DirectoryInfo(Path.Combine(package.FullName,"PreviewData"));
-            var marker=new FileInfo(Path.Combine(app.FullName,".qa-draft-trace"));
-            if (!data.Exists || !marker.Exists || marker.Length!=0 ||
-                marker.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
-                !File.Exists(Path.Combine(app.FullName,".quick-helper-portable-preview"))) return null;
+            if (!data.Exists || !EmptyMarker(Path.Combine(app.FullName,".qa-draft-trace")) ||
+                !EmptyMarker(Path.Combine(app.FullName,".quick-helper-portable-preview"))) return null;
             foreach (var item in new[]{app,data})
                 for (DirectoryInfo? part=item; part!=null; part=part.Parent)
                     if (part.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+            return data;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException)
+        { return null; }
+    }
+
+    internal static bool ScopedUi(DirectoryInfo app,string root)
+    {
+        try
+        {
+            var eligible=app.Parent?.Parent is {Name:"extracted-live-qa-scoped-ui" or "extracted-live-qa-scoped-ui-pulse2" or
+                "extracted-live-qa-scoped-ui-binding", Parent.Name:"QuickHelper-QA23-WeChatScopedTrace"} ||
+                app.Parent?.Parent is {Name:"extracted-live-qa-binding-replay" or "extracted-live-qa-media-replay" or
+                    "extracted-live-qa-media-handoff-verified" or "extracted-live-qa-media-editor-provenance",
+                    Parent.Name:"QuickHelper-QA23-BindingReplay"} ||
+                app.Parent?.Parent is {Name:"extracted-live-qa-exact-tail",Parent.Name:"QuickHelper-QA23-ExactTail"};
+            return eligible &&
+                VerifiedTraceData(app) is {} data && string.Equals(data.FullName,Path.GetFullPath(root),StringComparison.OrdinalIgnoreCase) &&
+                EmptyMarker(Path.Combine(data.FullName,".synthetic-ui-check"));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException)
+        { return false; }
+    }
+
+    static StreamWriter? TryOpen(DirectoryInfo app)
+    {
+        try
+        {
+            if (VerifiedTraceData(app) is not {} data) return null;
             var path=Path.Combine(data.FullName,"draft-qa-"+Guid.NewGuid().ToString("N")+".tsv");
             return new StreamWriter(new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.ReadWrite))
                 {AutoFlush=true};
@@ -120,6 +170,18 @@ internal static class DraftTrace
         if (TryOpen(approved)!=null) throw new InvalidOperationException("未标记不应启用。");
         foreach (var app in new[]{approved,old,other}) File.WriteAllText(Path.Combine(app.FullName,".qa-draft-trace"),"");
         if (TryOpen(old)!=null || TryOpen(other)!=null) throw new InvalidOperationException("旧包和日常目录不得写入。");
+        var combinedHome=Path.Combine(root,"QuickHelper-QA23-WeChatScopedTrace","extracted-live-qa-scoped-ui","quick-helper-0.2.6-preview.23-win-x64");
+        var combined=Directory.CreateDirectory(Path.Combine(combinedHome,"app"));
+        var data=Directory.CreateDirectory(Path.Combine(combinedHome,"PreviewData"));
+        File.WriteAllText(Path.Combine(combined.FullName,".quick-helper-portable-preview"),"");
+        File.WriteAllText(Path.Combine(combined.FullName,".qa-draft-trace"),"");
+        if (ScopedUi(combined,data.FullName)) throw new InvalidOperationException("缺少界面标记仍暴露。");
+        File.WriteAllText(Path.Combine(data.FullName,".synthetic-ui-check"),"");
+        if (!ScopedUi(combined,data.FullName) || ScopedUi(combined,root) ||
+            ScopedUi(approved,Path.GetDirectoryName(data.FullName)!)) throw new InvalidOperationException("双验收目录边界错误。");
+        using (var combinedTrace=TryOpen(combined) ?? throw new InvalidOperationException("双验收目录不能写入诊断。"))
+            if (!string.Equals(Path.GetDirectoryName(((FileStream)combinedTrace.BaseStream).Name),data.FullName,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("诊断不在 QA 资料库。");
         using var log=TryOpen(approved) ?? throw new InvalidOperationException("未启用隔离诊断。");
         output=log;
         try

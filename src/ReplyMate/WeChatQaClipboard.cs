@@ -15,7 +15,8 @@ internal static class WeChatQaClipboard
             : Task.FromResult<string?>("测试文字未核对");
 
     internal static Task<string?> PastePreviewText(string text, nint sidebar,
-        Func<bool> stillSafe, Func<bool> hasCaret, Action usedDirectInput, Action? accepted=null, Action? abandon=null)
+        Func<bool> stillSafe, Func<bool> hasCaret, Action usedDirectInput, Action? accepted=null, Action? abandon=null,
+        DraftClipboardPermit? permit=null,Action<string>? diagnostic=null,bool reacquiredCaret=false)
     {
         if (!WeChatQaSamples.CanUsePreviewText(text)) return Task.FromResult<string?>("话术文字格式不支持自动填入");
         if (CanTypePreviewLine(text))
@@ -23,7 +24,7 @@ internal static class WeChatQaClipboard
         // Never type separators as keys. Esc, Enter or held modifiers cancel before dispatch.
         return PreviewClipboard.Paste(text, new WinDraftClipboard(sidebar), stillSafe, hasCaret,
             () => ModifierHeld() || DesktopLink.KeyDown(0x1b) || DesktopLink.KeyDown(0x0d),
-            () => { DesktopLink.PasteQaText(); accepted?.Invoke(); }, Task.Delay, () => Environment.TickCount64);
+            () => { DesktopLink.PasteQaText(); accepted?.Invoke(); }, Task.Delay, () => Environment.TickCount64,permit,diagnostic,reacquiredCaret);
     }
 
     static async Task<string?> TypeWithoutClipboard(string text, Func<bool> safe, Func<bool> caret, Action direct, Action? accepted)
@@ -34,7 +35,7 @@ internal static class WeChatQaClipboard
     }
 
     internal static bool Unconfirmed(string? issue) => issue is PartialInput or UnknownInput or
-        PreviewClipboard.RestoreIssue or PreviewClipboard.ChangedAfterPaste;
+        PreviewClipboard.RestoreIssue or PreviewClipboard.CleanupIssue or PreviewClipboard.ChangedAfterPaste;
 
     internal static Task<string?> PasteAttachment(DataObject data, Func<bool> stillSafe, Func<bool> hasCaret) =>
         WriteAndPaste(() => Clipboard.SetDataObject(data,true),stillSafe,hasCaret);

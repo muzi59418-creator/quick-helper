@@ -71,7 +71,7 @@ public partial class MainWindow
     void ActionBackdrop_Click(object sender, MouseButtonEventArgs e) { SetPreviewVisible(false); e.Handled = true; }
 
     // No persistent status strip. Transient, click-through guidance belongs only to the action in progress.
-    internal void ShowActionNotice(string text)
+    internal void ShowActionNotice(string text,bool retainTrialResult=false)
     {
         if (text is "已保存到本机。" or "已保存在本机。" or "正在处理，请稍候…" or "")
         {
@@ -83,10 +83,10 @@ public partial class MainWindow
         NoticeText.Text = text;
         ActionNotice.Visibility = Visibility.Visible;
         noticeTimer.Stop();
+        if (retainTrialResult) return;
         noticeTimer.Interval = TimeSpan.FromSeconds(text.Contains("十秒", StringComparison.Ordinal) ? 10 : 4);
         noticeTimer.Start();
     }
-
     internal void ClearActionNotice()
     {
         noticeTimer.Stop();

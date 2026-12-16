@@ -21,6 +21,14 @@ internal static class WeChatQaSamples
     internal static bool CanReturnToBoundEditor(bool ownSidebarForeground, long lastEditorAt, long now) =>
         ownSidebarForeground && lastEditorAt >= 0 && now >= lastEditorAt && now - lastEditorAt <= 1000;
 
+    // A timer tick can see WeChat first, then our own sidebar while checking
+    // the exact same live binding. This preserves the already-measured lease,
+    // identical to a tick that sees the sidebar on its first sample.
+    internal static bool CanParkFreshProofOnOwnSidebar(nint before,nint failed,nint after,nint bound,nint sidebar,
+        bool sameWindowAtFailure,bool sameLiveBinding,bool ownVisibleSidebar,long lastEditorAt,long now) =>
+        before==bound && bound!=0 && bound!=sidebar && sidebar!=0 && failed==sidebar && after==sidebar &&
+        sameWindowAtFailure && sameLiveBinding && ownVisibleSidebar && CanReturnToBoundEditor(true,lastEditorAt,now);
+
     // Measured against the client coordinates of the isolated 96-dpi enterprise
     // test window. Unknown geometries remain blocked until separately tested.
     internal static bool WeComLayoutSupported(int width,int height) =>
