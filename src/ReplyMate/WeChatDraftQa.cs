@@ -1031,7 +1031,9 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             && ReferenceEquals(consent, proof) && TargetMatches();
         bool Granted()=>previous==null ? allowed : AppendCurrent(previous);
         bool SameEditor()=>expectedEditor==0 || EditorOwner()==expectedEditor && OwnPane(StartingCaretPane());
-        bool Visible()=>previous==null ? SameEditor() && Caret() : AppendVisible(previous);
+        // A live action must inspect the whole pane, but the passive 16 ms
+        // timer need not allocate and scan a full editor on every idle tick.
+        bool Visible()=>previous==null ? SameEditor() && Caret(wholePane:foregroundCaretOnly) : AppendVisible(previous);
         bool rechecking=fromListGesture && awaitingCaret!=null;
         if (rechecking && awaitingCaret is { } click)
         {
@@ -1218,14 +1220,14 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     bool SearchActive() => enterprise ? (target != null && !IsWeComEditor(target.Handle,target.ProcessId))
         : Capture(WeChatDraftHeader.X,WeChatDraftHeader.Y,WeChatDraftHeader.SearchWidth,
             WeChatDraftHeader.Height,WeChatDraftHeader.SearchOnly,true);
-    bool Caret()
+    bool Caret(bool wholePane=false)
     {
         if (enterprise) return target!=null && IsWeComEditor(target.Handle,target.ProcessId);
         var hint=ConfirmedPhysicalPointer();
-        if (nativeArrowWork!=null || hint!=null || foregroundCaretOnly)
+        if (nativeArrowWork!=null || hint!=null || wholePane)
         {
             if (MixedContinuationCaret(EditorOwner(),ordinaryArrow:true,nearPress:hint)) return true;
-            if (nativeArrowWork!=null || foregroundCaretOnly) return false;
+            if (nativeArrowWork!=null || wholePane) return false;
         }
         return Capture(305,590+composerOffset,44,44,b=>{
             for(int x=0;x<b.Width;x++) { int run=0; for(int y=0;y<b.Height;y++)

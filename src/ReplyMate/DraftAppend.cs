@@ -577,7 +577,8 @@ internal sealed partial class WeChatDraftQa
         if (append is not {} item)
         {
             if (!OriginalGesture()) return false;
-            if (!previewTextOnly || !Current() || SameHeader()) return true;
+            if (!previewTextOnly || DesktopLink.GetForegroundWindow()==sidebar) return true;
+            if (Current() && SameHeader() && Current()) return true;
             Disarm();
             GestureBlock="操作期间微信会话已切换，请重新选择话术";
             return false;
