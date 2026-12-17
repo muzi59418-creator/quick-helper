@@ -222,7 +222,8 @@ internal sealed partial class PreviewClipboard : IDisposable
     }
 
     string? Stage(uint before, nint owner, Func<bool> ready, DraftClipboardPermit? permit,
-        Func<bool>? irreversibleReady,Func<bool>? irreversibleFresh,Func<bool>? irreversibleDeadline)
+        Func<bool>? irreversibleReady,Func<bool>? irreversibleFresh,Func<bool>? irreversibleDeadline,
+        Func<bool>? personalDiscardReady)
     {
         if (!bus.Open()) return Busy;
         bool cleared = false, closed;
@@ -270,6 +271,12 @@ internal sealed partial class PreviewClipboard : IDisposable
             if (bus.Formats() is not { } current || !current.SequenceEqual(formats) ||
                 !ready() || bus.Owner != owner || bus.Sequence != before) return Cancel;
             if (opaque && permit?.Allows(bus,formats)!=true) return Cancel;
+            // Turning on compatibility does not make fully restorable data
+            // irreversible. A normal blink while copying its snapshot can
+            // still be rechecked outside the lock before any paste dispatch.
+            // Actual personal discard still requires a live caret before swap.
+            if (opaque && permit?.PersonalReplacement==true &&
+                (personalDiscardReady?.Invoke()!=true || !permit.Allows(bus,formats))) return Cancel;
             // No file or test clipboard can grant itself this permission. If
             // the measured pulse is not ready, release the lock and let the
             // original attempt wait without touching the old payload.
@@ -458,9 +465,9 @@ internal sealed partial class PreviewClipboard : IDisposable
             }
             bool IrreversibleFresh()=>Current() && pulse!.Ready(clock()-start,beforeSwap:true);
             bool IrreversibleDeadline()=>!interrupted() && pulse!.Ready(clock()-start,beforeSwap:true);
-            string? StageSamePacket()=>lease.Stage(before,owner,awaitCaret && permit?.PersonalReplacement!=true ? Current : Ready,permit,
+            string? StageSamePacket()=>lease.Stage(before,owner,awaitCaret ? Current : Ready,permit,
                 pulse==null ? null : IrreversibleReady,pulse==null ? null : IrreversibleFresh,
-                pulse==null ? null : IrreversibleDeadline);
+                pulse==null ? null : IrreversibleDeadline,permit?.PersonalReplacement==true ? Ready : null);
             issue=StageSamePacket();
             if (issue==WaitForOpaquePulse && pulse!=null)
             {

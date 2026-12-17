@@ -57,6 +57,29 @@ internal static class DockOptions
     }
 }
 
+internal enum WeChatFrameTransition { Unchanged, Suspended, Reopened }
+
+// HWND and process can survive a tray close or minimize. Store only the
+// binding reference whose native frame was actually observed unavailable.
+internal sealed class WeChatFrameCycle
+{
+    TargetWindow? unavailable;
+
+    internal WeChatFrameTransition Observe(TargetWindow? bound,bool available)
+    {
+        if (bound?.AppName!="微信") { unavailable=null; return WeChatFrameTransition.Unchanged; }
+        if (!available)
+        {
+            if (ReferenceEquals(unavailable,bound)) return WeChatFrameTransition.Unchanged;
+            unavailable=bound;
+            return WeChatFrameTransition.Suspended;
+        }
+        bool reopened=ReferenceEquals(unavailable,bound);
+        unavailable=null;
+        return reopened ? WeChatFrameTransition.Reopened : WeChatFrameTransition.Unchanged;
+    }
+}
+
 public partial class MainWindow
 {
     void UpdateWindowToggles()
@@ -93,7 +116,33 @@ public partial class MainWindow
         else UpdateWindowToggles();
     }
 
-    void FollowForeground(IntPtr foreground)
+    readonly WeChatFrameCycle weChatFrameCycle=new();
+    void ResetDockDraftRoute()
+    {
+        weChatQa?.EndBoundWindow();
+        qaGesture.Reset();
+        firstDraftReady=false;
+        ordinaryArrow?.Cancel();
+        quickSend.Cancel();
+    }
+
+    void RefreshWeChatDockLifetime()
+    {
+        var bound=target;
+        var transition=weChatFrameCycle.Observe(bound,bound is {AppName:"微信"} && DesktopLink.VisibleBoundFrame(bound));
+        if (transition==WeChatFrameTransition.Unchanged || bound==null) return;
+        ResetDockDraftRoute();
+        composer=null;
+        focusWarningTarget=null;
+        if (transition==WeChatFrameTransition.Reopened)
+        {
+            // Same HWND is a new route epoch. Outstanding UIA/media/arrow
+            // work still holds the old reference and cannot revive it.
+            target=bound with {};
+        }
+    }
+
+    void FollowForeground(IntPtr foreground,bool weChatOnly=false)
     {
         var prefs=store.Data.Settings;
         if (foreground == handle || foreground == IntPtr.Zero ||
@@ -111,7 +160,7 @@ public partial class MainWindow
             return;
         }
         var current=DesktopLink.ForegroundChat(foreground);
-        if (current == null) return;
+        if (current == null || weChatOnly && current.AppName!="微信") return;
         if (DockOptions.Enabled(prefs,current)) Bind(current);
         else if (target != null && DesktopLink.Supported(target.ProcessName)) Detach();
     }
@@ -120,6 +169,7 @@ public partial class MainWindow
     // Reconcile it immediately, before the 16 ms caret sampler tests that click.
     TargetWindow? ObserveDockCandidate(IntPtr foreground,bool newPress)
     {
+        RefreshWeChatDockLifetime();
         if (newPress && foreground != target?.Handle) FollowForeground(foreground);
         return IsVisible && WindowState != WindowState.Minimized && !modal && !busy ? target : null;
     }

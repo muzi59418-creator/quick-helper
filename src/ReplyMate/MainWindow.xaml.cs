@@ -482,6 +482,9 @@ public partial class MainWindow : Window
     }
     async void Tick(object? sender, EventArgs e)
     {
+        // Revoke a closed/minimized WeChat route even while a previous
+        // clipboard or attachment operation is awaiting completion.
+        RefreshWeChatDockLifetime();
         if (modal || busy || dockWidth.IsUserMovingOrSizing) return;
         var fg = DesktopLink.GetForegroundWindow();
         if (!IsVisible && !hiddenByTarget || WindowState == WindowState.Minimized) return;
@@ -568,12 +571,13 @@ public partial class MainWindow : Window
     {
         if (!DesktopLink.EditionAllows(t)) return;
         if (!keepVerifiedQa && target != null && (target.Handle != t.Handle || target.ProcessId != t.ProcessId))
-        { DraftTrace.Mark(DraftEvent.BindingDifferentDock); weChatQa?.Disarm(); qaGesture.Reset(); }
+        { DraftTrace.Mark(DraftEvent.BindingDifferentDock); ResetDockDraftRoute(); }
         if (target == null && DesktopLink.GetWindowRect(handle, out var freeBounds))
             preDockPosition = new System.Drawing.Point(freeBounds.Left, freeBounds.Top);
         dingIntent.Clear(); dingConversation = null; dingComposerBounds = System.Windows.Rect.Empty;
         quickSend.Cancel();
         target = t; composer = null; focusWarningTarget = null;
+        weChatFrameCycle.Observe(t,true);
         TargetBar.Visibility = Visibility.Collapsed;
         UpdateWindowToggles();
         DesktopLink.Dock(this, t, store.Data.Settings.Side, collapsed, dockWidth.Width);
@@ -591,7 +595,8 @@ public partial class MainWindow : Window
     void Detach()
     {
         DraftTrace.Mark(DraftEvent.BindingDetached);
-        weChatQa?.Disarm(); qaGesture.Reset();
+        ResetDockDraftRoute();
+        weChatFrameCycle.Observe(null,false);
         dingIntent.Clear(); dingConversation = null; dingComposerBounds = System.Windows.Rect.Empty;
         quickSend.Cancel();
         target = null; composer = null; focusWarningTarget = null; UpdateWindowToggles();
@@ -1099,6 +1104,14 @@ public partial class MainWindow : Window
         // Keep the chat foreground on the very first toggle, before there is a binding.
         if (msg == 0x0021 && ((lParam.ToInt64() >> 16) & 0xffff) is 0x0201 or 0x0203)
         {
+            if (portableWechatText && (target==null || target.AppName=="微信"))
+            {
+                // Reconcile an eligible native main-frame replacement on
+                // the very first row/arrow press, before the docking timer
+                // and before WPF can activate this sidebar.
+                RefreshWeChatDockLifetime();
+                FollowForeground(DesktopLink.GetForegroundWindow(),weChatOnly:true);
+            }
             if (PreserveQuickSendFocus() || (AttachToggleButton.IsVisible &&
                 DesktopLink.TryCursorPoint(out var cursor) &&
                 AttachToggleButton.InputHitTest(AttachToggleButton.PointFromScreen(cursor))!=null))

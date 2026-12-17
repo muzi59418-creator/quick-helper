@@ -195,7 +195,7 @@ public static class DesktopLink
         var caption=WeChatFrameCaption(h);
         if (caption==null) return null;
         bool unique=EnumWindows((other,_) => {
-            if (other==h || GetWindow(other,4)!=IntPtr.Zero) return true;
+            if (other==h || GetWindow(other,4)!=IntPtr.Zero || !EligibleWeChatMainFrame(IsWindowVisible(other),IsIconic(other))) return true;
             GetWindowThreadProcessId(other,out var otherPid);
             return otherPid!=pid || WeChatFrameCaption(other)==null;
         },IntPtr.Zero);
@@ -206,10 +206,18 @@ public static class DesktopLink
     {
         if (bound?.AppName!="微信" || foreground==IntPtr.Zero || foreground==bound.Handle) return false;
         GetWindowThreadProcessId(foreground,out var pid);
-        return KeepWeChatMain(bound,foreground,pid,Alive(bound));
+        return KeepWeChatMain(bound,foreground,pid,AvailableWeChatFrame(bound));
     }
-    internal static bool KeepWeChatMain(TargetWindow? bound,IntPtr candidate,uint pid,bool alive) =>
-        alive && bound?.AppName=="微信" && candidate!=IntPtr.Zero && candidate!=bound.Handle && pid==bound.ProcessId;
+    internal static bool EligibleWeChatMainFrame(bool visible,bool iconic) => visible && !iconic;
+    internal static bool AvailableWeChatFrame(TargetWindow target) => VisibleBoundFrame(target) && Alive(target);
+    // Lifecycle polling is not admission. Use only native ownership and
+    // visibility here; qualifying a visible composer still validates its
+    // class/title, so a caption repaint isn't mistaken for hide/reopen.
+    internal static bool VisibleBoundFrame(TargetWindow target) =>
+        EligibleWeChatMainFrame(IsWindowVisible(target.Handle),IsIconic(target.Handle)) &&
+        GetWindowThreadProcessId(target.Handle,out var pid)!=0 && pid==target.ProcessId;
+    internal static bool KeepWeChatMain(TargetWindow? bound,IntPtr candidate,uint pid,bool available) =>
+        available && bound?.AppName=="微信" && candidate!=IntPtr.Zero && candidate!=bound.Handle && pid==bound.ProcessId;
 
     internal static TargetWindow? ForegroundChat(IntPtr hwnd)
     {

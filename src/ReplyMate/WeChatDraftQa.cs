@@ -112,6 +112,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     {
         bool permitRelease=held;
         internal bool Cancelled { get; private set; }
+        internal void Cancel() => Cancelled=true;
         internal bool Observe(nint foreground,nint focus,bool pressed,bool interrupt)
         {
             if (Cancelled || foreground==0 || foreground!=owner || focus==0 || focus!=editor ||
@@ -242,6 +243,21 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         (w.AppName == "微信" && string.Equals(w.ProcessName,"Weixin",StringComparison.OrdinalIgnoreCase) ||
          w.AppName == "企业微信" && string.Equals(w.ProcessName,"WXWork",StringComparison.OrdinalIgnoreCase));
     public string AppLabel => enterprise ? "企微" : "微信";
+
+    internal void EndBoundWindow()
+    {
+        // Latch failure; an old asynchronous operation must not resume even
+        // if the same HWND/pane returns before its next compositor sample.
+        mixedWatch?.Cancel();
+        stagedImage=null;
+        panelArrival=null;
+        RevokeArrowWitness();
+        lastArrowWitnessProbe=-1;
+        lastWitnessForeground=0;
+        lastWitnessForegroundAt=-1;
+        returnGap.End();
+        Disarm();
+    }
 
     internal void Disarm()
     {

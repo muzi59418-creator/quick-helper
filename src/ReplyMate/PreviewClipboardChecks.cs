@@ -274,6 +274,59 @@ internal static class PreviewClipboardChecks
 
     internal static void Run(Action<string,Action> test)
     {
+        foreach (var kind in new[]{"text","picture","mixed"})
+        test("微信重开后首击("+kind+")：相同首个目标可跨锁内光标闪烁，旧目标不能复用",()=>{
+            foreach (var scene in new[]{"blink","replaced","hidden-and-returned","external-copy","opaque"})
+            {
+                var f=new Fake(false);
+                if(scene=="opaque"){f.Values.Clear(); f.Values[15]=[1,2,3];}
+                var original=f.Snapshot();
+                var permit=Personal(f);
+                var originalFrame=new TargetWindow((nint)7,87,"Weixin","微信","微信");
+                var activeFrame=originalFrame;
+                var state=new WeChatFrameCycle();
+                var watch=new WeChatDraftQa.MixedWatch(7,11,false);
+                bool blink=false;
+                f.VisibleCaret=()=>!blink || f.Time>=90;
+                f.OnRead=()=>{if(f.Clears==0)blink=true;}; // the original snapshot itself takes time
+                if(scene=="opaque") f.OnFormats=()=>{if(f.Clears==0)blink=true;};
+                bool Current()=>ReferenceEquals(originalFrame,activeFrame) && !watch.Cancelled;
+                f.OnSafetyCheck=()=>f.InFocus=Current();
+                bool intervened=false;
+                f.OnWait=()=>{
+                    if(intervened || f.Clears!=1 || f.Pasted>0)return;
+                    intervened=true;
+                    if(scene=="external-copy") f.ExternalCopy(true);
+                    if(scene=="replaced") activeFrame=originalFrame with {Handle=9};
+                    if(scene=="hidden-and-returned")
+                    {
+                        Check(state.Observe(originalFrame,false)==WeChatFrameTransition.Suspended);
+                        watch.Cancel();
+                        Check(state.Observe(originalFrame,true)==WeChatFrameTransition.Reopened);
+                        activeFrame=originalFrame with {}; // same HWND and PID, new route reference
+                    }
+                };
+                const string text="合成首条\n第二行";
+                WechatMixedDraft.Part[] parts=kind=="mixed" ? [new(text,null),new(null,[1,2,3])] : [new(null,[1,2,3])];
+                var issue=kind=="text" ? f.Run(text,permit,freshTextEditor:true) :
+                    WechatMixedDraft.FillClipboard(parts,f,Current,f.VisibleCaret,()=>true,()=>false,
+                        ()=>f.Pasted++,ms=>{Check(!f.Locked); f.Time+=ms; f.OnWait?.Invoke(); return Task.CompletedTask;},
+                        ()=>f.Time,permit).GetAwaiter().GetResult();
+                int wanted=scene=="blink" ? kind=="mixed" ? 2 : 1 : 0;
+                if((issue==null)!=(scene=="blink") || f.Pasted!=wanted || f.Locked || permit.Discarded)
+                    throw new InvalidOperationException($"{kind}/{scene}: {issue ?? "success"}; pastes={f.Pasted}, clears={f.Clears}.");
+                if(scene=="opaque") Check(f.Clears==0 && f.Same(original));
+                else if(scene=="external-copy") Check(f.Clears==1 && f.Values[13].SequenceEqual(U("new")));
+                else Check(f.Same(original));
+                if(scene is "replaced" or "hidden-and-returned")
+                {
+                    int submitted=0;
+                    var pending=new WeChatArrowTrial.Pending(Current,()=>{submitted++;return WeChatArrowOutcome.Requested;});
+                    pending.PrefillAccepted();
+                    Check(pending.Finish(true,()=>true)==WeChatArrowOutcome.DraftOnly && submitted==0);
+                }
+            }
+        });
         test("微信切聊：首条文字在换包后正常闪烁，仍应仅填一次",()=>FreshTextBlink("测试文字第一行\n第二行"));
         test("微信切聊：换包后仍须原会话、原包和实时光标，不放宽换包前时限",()=>{
             Check(!WeChatDraftQa.FreshTextEditor(true,true,7) && !WeChatDraftQa.FreshTextEditor(false,false,7) &&
@@ -288,8 +341,9 @@ internal static class PreviewClipboardChecks
                 var permit=Personal(f);
                 var old=f.Snapshot();
                 bool stagingFailed=scene=="beforeSwap";
+                if(stagingFailed) f.OnFormats=()=>{if(f.Clears==0)f.Time=851;};
                 f.VisibleCaret=()=>{
-                    if(f.Clears==0) { if(stagingFailed && f.Locked) f.Time=851; return true; }
+                    if(f.Clears==0) return true;
                     if(scene=="fast") return true;
                     if(scene=="noCaret" || f.Time<1000) return false;
                     if(scene=="finalSwitch") f.InFocus=false;

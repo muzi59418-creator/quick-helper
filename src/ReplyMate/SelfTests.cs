@@ -1123,6 +1123,7 @@ public static class SelfTests
         Test("微信 A→B→A：搜索或会话标题变化立即撤销旧证据",DraftFocusChecks.ChangedChat);
         Test("微信切会话：拖宽会话列表，同一实测输入框用于双击和左箭头",DraftFocusChecks.MovedComposerSeam);
         Test("微信左箭头：侧栏重读标题、活动聊天重验输入框，阻断失焦和重复发送",DraftFocusChecks.ArrowPanelReproof);
+        Test("微信重开：同 HWND 恢复和新 HWND 重连都不复用旧手势",DockInteractionChecks.ReopenedWeChatFrame);
         Test("微信切会话首击：普通窗口按实时边框定位空白输入区，不依赖旧坐标",()=>DraftFocusChecks.IdleComposer(true));
         Test("微信切会话首击：已有内容、可用发送键、歧义和缺失边框不触发聚焦",()=>DraftFocusChecks.IdleComposer(false));
         Test("微信切会话首击：侧栏先激活时只认同一会话的新鲜证据，切回后等待真实光标",DraftFocusChecks.IdleSidebarReturn);

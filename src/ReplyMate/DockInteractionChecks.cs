@@ -35,6 +35,27 @@ public partial class MainWindow
 internal static class DockInteractionChecks
 {
     static readonly TargetWindow Personal = new((IntPtr)12,32,"Weixin","微信","微信");
+
+    internal static void ReopenedWeChatFrame()
+    {
+        var lifecycle=new WeChatFrameCycle();
+        var replacement=Personal with {Handle=17};
+        Check(lifecycle.Observe(Personal,true)==WeChatFrameTransition.Unchanged &&
+            lifecycle.Observe(Personal,false)==WeChatFrameTransition.Suspended &&
+            lifecycle.Observe(Personal,false)==WeChatFrameTransition.Unchanged &&
+            lifecycle.Observe(Personal,true)==WeChatFrameTransition.Reopened &&
+            lifecycle.Observe(Personal,true)==WeChatFrameTransition.Unchanged,
+            "同 HWND 最小化/隐藏后重开须只撤销旧绑定一次，并要求新的手势。");
+        lifecycle.Observe(Personal,false);
+        Check(lifecycle.Observe(replacement,true)==WeChatFrameTransition.Unchanged &&
+            lifecycle.Observe(Personal,true)==WeChatFrameTransition.Unchanged,
+            "新 HWND 走正常重绑定，不携带同进程旧窗口的恢复状态。");
+        Check(!DesktopLink.EligibleWeChatMainFrame(false,false) && !DesktopLink.EligibleWeChatMainFrame(true,true) &&
+            DesktopLink.EligibleWeChatMainFrame(true,false) &&
+            DesktopLink.KeepWeChatMain(Personal,replacement.Handle,(uint)replacement.ProcessId,true) &&
+            !DesktopLink.KeepWeChatMain(Personal,replacement.Handle,(uint)replacement.ProcessId,false),
+            "前台候选仅可顶替不可见旧窗；旧主框仍可用时不要吸附到图片预览。");
+    }
     static readonly TargetWindow Enterprise = new((IntPtr)13,33,"WXWork","企业微信","企业微信");
     static readonly TargetWindow Ding = new((IntPtr)14,34,"DingTalk","钉钉","钉钉");
 
