@@ -23,9 +23,12 @@ internal static class WeChatAttachmentTrial
             string.Equals(Convert.ToHexString(SHA256.HashData(input)), expected, StringComparison.Ordinal);
     }
 
+    // Version admission is only an entry gate. Current window, geometry,
+    // session, editor and clipboard proof are still required independently.
     internal static bool ClientVersionAllowed(string processName, string? version, bool enterprise) =>
-        string.Equals(processName,enterprise ? "WXWork" : "Weixin",StringComparison.OrdinalIgnoreCase) &&
-        string.Equals(version,enterprise ? "5.0.16.6016" : "4.2.1.49",StringComparison.Ordinal);
+        enterprise
+            ? string.Equals(processName,"WXWork",StringComparison.OrdinalIgnoreCase) && version=="5.0.16.6016"
+            : string.Equals(processName,"Weixin",StringComparison.OrdinalIgnoreCase) && version is "4.2.1.49" or "4.2.1.52";
 
     internal static bool ClientVersionMatches(int pid, bool enterprise)
     {

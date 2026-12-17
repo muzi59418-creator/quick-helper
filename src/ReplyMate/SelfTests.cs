@@ -51,11 +51,20 @@ public static class SelfTests
         });
         Test("微信 PDF：只接受单份本地文件，原名副本同名不同内容互不覆盖",()=>PdfDraftChecks.Files(Path.Combine(root,"pdf")));
         Test("微信 PDF：单次 CF_HDROP、复核及取消，未发送不等于填入成功",()=>PdfDraftChecks.Paste(Path.Combine(root,"pdf-paste")));
-        Test("附件试用仅允许实测的两个客户端版本", () => {
+        Test("个人微信版本只接受 4.2.1.49 和 4.2.1.52；原企微入口不扩大", () => {
             Assert(WeChatAttachmentTrial.ClientVersionAllowed("Weixin","4.2.1.49",false));
+            Assert(WeChatAttachmentTrial.ClientVersionAllowed("Weixin","4.2.1.52",false));
+            Assert(WeChatAttachmentTrial.ClientVersionAllowed("weixin","4.2.1.52",false));
             Assert(WeChatAttachmentTrial.ClientVersionAllowed("WXWork","5.0.16.6016",true));
-            Assert(!WeChatAttachmentTrial.ClientVersionAllowed("Weixin","4.2.1.50",false));
+            foreach (string? v in new string?[]{null,"","4.2.1.48","4.2.1.50","4.2.1.51","4.2.1.53","4.2.1",
+                "4.2.1.052","4.2.1.52 ","4.2.1.52-beta","5.0.16.6016"})
+                Assert(!WeChatAttachmentTrial.ClientVersionAllowed("Weixin",v,false),$"意外接受微信版本：{v}");
+            Assert(!WeChatAttachmentTrial.ClientVersionAllowed("WeChat","4.2.1.52",false));
+            Assert(!WeChatAttachmentTrial.ClientVersionAllowed("Other","4.2.1.52",false));
+            Assert(!WeChatAttachmentTrial.ClientVersionAllowed("WXWork","4.2.1.52",false));
             Assert(!WeChatAttachmentTrial.ClientVersionAllowed("WXWork","5.0.16.6016",false));
+            Assert(!WeChatAttachmentTrial.ClientVersionAllowed("Weixin","4.2.1.52",true));
+            Assert(!WeChatAttachmentTrial.ClientVersionAllowed("WXWork","4.2.1.52",true));
         });
         Test("附件规则拒绝更换测试文件名和资产标识", () => {
             var part = new ContentPart {Kind="file",Name="验收测试文件.txt",Asset="1234567890abcdef1234567890abcdef.txt"};
