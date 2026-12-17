@@ -310,11 +310,12 @@ internal sealed partial class WeChatDraftQa
         append=null;
     }
 
-    internal enum EditorOwnerProbeKind { BindingInvalid, NotForeground, ThreadChanged, NoGuiInfo, DifferentNativeControl, Read }
+    internal enum EditorOwnerProbeKind { BindingInvalid, NotForeground, ThreadChanged, NoGuiInfo, DifferentNativeControl, Unfocused, Read }
     internal readonly record struct EditorOwnerProbe(EditorOwnerProbeKind Kind,nint ObservedForeground,nint Editor)
     {
         // Positive evidence means *this* sample saw the sidebar before touching
         // native focus info. A later foreground read cannot undo a native denial.
+        internal bool CanInspectIdle => Kind is EditorOwnerProbeKind.Read or EditorOwnerProbeKind.Unfocused;
         internal bool UnreadOnOwnSidebar(nint sidebar) =>
             Kind==EditorOwnerProbeKind.NotForeground && sidebar!=0 && ObservedForeground==sidebar && Editor==0;
     }
@@ -335,8 +336,11 @@ internal sealed partial class WeChatDraftQa
         if (!GetGUIThreadInfo(thread,ref info)) return new(EditorOwnerProbeKind.NoGuiInfo,foreground,0);
         var latest=DesktopLink.GetForegroundWindow();
         if (latest!=owner.Handle) return new(EditorOwnerProbeKind.NotForeground,latest,0);
-        return info.Active==owner.Handle && info.Focus!=IntPtr.Zero && (info.Flags&0x1e)==0 &&
-            (info.Focus==owner.Handle || GetAncestor(info.Focus,2)==owner.Handle)
+        if (info.Active!=owner.Handle || (info.Flags&0x1e)!=0)
+            return new(EditorOwnerProbeKind.DifferentNativeControl,foreground,0);
+        if (info.Focus==IntPtr.Zero)
+            return new(EditorOwnerProbeKind.Unfocused,foreground,0);
+        return info.Focus==owner.Handle || GetAncestor(info.Focus,2)==owner.Handle
             ? new(EditorOwnerProbeKind.Read,foreground,info.Focus)
             : new(EditorOwnerProbeKind.DifferentNativeControl,foreground,0);
     }

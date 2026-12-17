@@ -226,6 +226,73 @@ internal static class DraftFocusChecks
         Check(ok && requests==1 && reads==3 && now==40285,"双击后必须返回原会话重新看见光标");
     }
 
+    internal static void ReopenedIdleQtGesture()
+    {
+        const nint owner=50,panel=71,list=51,editor=52,unrelatedChild=53;
+        const uint thread=17,pid=29;
+        var chat=new TargetWindow(owner,(int)pid,"Weixin","微信","微信");
+        var title=new byte[]{3,2,1};
+        var bounds=new DesktopLink.Rect{Left=22,Top=19,Right=890,Bottom=810};
+        // The two clicks belong to one normal-sized, currently foreground
+        // main window. No real applications, clipboard, hooks or input.
+        var clicks=new WeChatQaGesture();
+        Check(!clicks.Observe("A",1) && clicks.Observe("A",2) && !clicks.Observe("A",2),
+            "只允许同一条话术的第一个完整双击，且不重播第二击。");
+        foreach (nint original in new[]{(nint)0,list,owner})
+        {
+            var click=new WeChatDraftQa.ComposerPress(chat,bounds,title,250,original,WideCaret:true,ExplicitForegroundPair:true);
+            var cold=new WeChatDraftQa.EditorOwnerProbe(original==0 ? WeChatDraftQa.EditorOwnerProbeKind.Unfocused :
+                WeChatDraftQa.EditorOwnerProbeKind.Read,owner,original);
+            Check(cold.CanInspectIdle && !new WeChatDraftQa.EditorOwnerProbe(WeChatDraftQa.EditorOwnerProbeKind.NoGuiInfo,panel,0).CanInspectIdle &&
+                !new WeChatDraftQa.EditorOwnerProbe(WeChatDraftQa.EditorOwnerProbeKind.DifferentNativeControl,owner,0).CanInspectIdle,
+                "只有已核对的主窗无焦点（或其已有子窗）可尝试读取空框，未知/菜单/其他窗口不能。");
+            Check(click.Confirm(chat,bounds,title,280,true,false,false,editor:original)==false,
+                "初始没有光标，不能把原列表焦点当填入许可。");
+            var attempt=new WeChatDraftQa.IdleFocusAttempt(true);
+            Check(attempt.TryInspect(),"完整双击未得到首次只读观察机会。");
+            attempt.Complete(WeChatDraftQa.IdleFocusResult.NotReady);
+            Check(attempt.TryInspect(),"暂未找到空框且没发送聚焦操作，应能在原期限内再观察。");
+            Check(WeChatDraftQa.OwnedIdleDestination(editor,owner,owner,thread,thread,pid,pid) &&
+                !WeChatDraftQa.OwnedIdleDestination(editor,panel,owner,thread,thread,pid,pid) &&
+                !WeChatDraftQa.OwnedIdleDestination(editor,owner,owner,thread+1,thread,pid,pid) &&
+                !WeChatDraftQa.OwnedIdleDestination(editor,owner,owner,thread,thread,pid+1,pid),
+                "只允许命中同主窗、同进程和同GUI线程的实测空编辑区。");
+            if(original!=0)
+                Check(click.Confirm(chat,bounds,title,320,true,false,true,editor:editor)==null,
+                    "旧核验即使在同一主窗也会拒绝子控件变化，不能无条件放宽。");
+            var returned=new WeChatDraftQa.EditorOwnerProbe(WeChatDraftQa.EditorOwnerProbeKind.Read,owner,editor);
+            var receipt=WeChatDraftQa.IdleFocusReceipt.Complete(click,editor,cold,returned,true,true,true) ??
+                throw new InvalidOperationException("安全目标从当前主窗同线程返回有效焦点，应该可登记。");
+            Check(
+                WeChatDraftQa.IdleFocusReceipt.Complete(click,editor,cold,returned,false,true,true)==null &&
+                WeChatDraftQa.IdleFocusReceipt.Complete(click,editor,cold,returned,true,false,true)==null &&
+                WeChatDraftQa.IdleFocusReceipt.Complete(click,editor,cold,returned,true,true,false)==null &&
+                WeChatDraftQa.IdleFocusReceipt.Complete(click,editor,cold,returned with {Editor=unrelatedChild},true,true,true)==null,
+                "仅在本次成对按下/松开均返回成功、会话仍相同且新焦点来自命中控件时登记回执。");
+            attempt.Complete(WeChatDraftQa.IdleFocusResult.Requested);
+            Check(!attempt.TryInspect() && receipt.For(click with {})==0 && receipt.For(click)==editor,
+                "聚焦最多尝试一次，许可不能被下一次双击借走。");
+            Check(click.Confirm(chat,bounds,title,320,true,false,false,editor:editor,requestedEditor:receipt.For(click))==false &&
+                click.Confirm(chat,bounds,title,320,true,false,true,editor:editor,requestedEditor:receipt.For(click))==true,
+                "别名只有在本次点击的控件上再次看见光标后才可填入。");
+            Check(click.Confirm(chat,bounds,title,320,true,false,true,editor:unrelatedChild,requestedEditor:receipt.For(click))==null,
+                "发出聚焦请求后，未命中的同进程子控件不能替代已明确授权的这次焦点。");
+            Check(click.Confirm(chat,bounds,[3,2,2],320,true,false,true,editor:editor,requestedEditor:receipt.For(click))==null &&
+                click.Confirm(chat with {Handle=owner+1},bounds,title,320,true,false,true,editor:editor,requestedEditor:receipt.For(click))==null &&
+                click.Confirm(chat,bounds,title,320,false,false,true,editor:editor,requestedEditor:receipt.For(click))==null &&
+                click.Confirm(chat,bounds,title,320,true,true,true,editor:editor,requestedEditor:receipt.For(click))==null &&
+                click.Confirm(chat,bounds,title,1101,true,false,true,editor:editor,requestedEditor:receipt.For(click))==null,
+                "换会话/窗口、搜索、失去前台或超时均不得复用聚焦凭据。");
+        }
+        var capped=new WeChatDraftQa.IdleFocusAttempt(true);
+        for(int i=0;i<3;i++){Check(capped.TryInspect(),"只读采样次数意外减少。");capped.Complete(WeChatDraftQa.IdleFocusResult.NotReady);}
+        Check(!capped.TryInspect() && !new WeChatDraftQa.IdleFocusAttempt(false).TryInspect(),"禁止无限观察或无手势尝试。");
+        var denied=new WeChatDraftQa.IdleFocusAttempt(true);
+        Check(denied.TryInspect(),"无首次机会。");
+        denied.Complete(WeChatDraftQa.IdleFocusResult.Denied);
+        Check(!denied.TryInspect(),"安全条件失败之后应立即停止。");
+    }
+
     internal static void ArrowPanelReproof()
     {
         foreach (int shift in new[]{0,53})

@@ -8,37 +8,76 @@ namespace ReplyMate;
 
 internal sealed partial class WeChatDraftQa
 {
-    // Qt draws its editor in the top-level Weixin HWND. After selecting
-    // a chat that HWND has native focus but the empty editor often has no caret.
-    // A scoped focus request is NOT proof of focus. The ordinary foreground
-    // checks still have to see a fresh live caret before any content can move.
-    bool TryFocusIdleComposer(ComposerPress press,Func<bool> samePending)
+    internal enum IdleFocusResult { Denied, NotReady, Requested }
+
+    internal sealed class IdleFocusAttempt(bool allowed)
     {
-        if (!press.ExplicitForegroundPair || !previewTextOnly || enterprise || press.Owner.AppName!="微信") return false;
-        var editor=press.FromPanelPresentation ? EditorOwner() : press.ForegroundEditor;
-        if (editor==0) return false;
+        bool stopped=!allowed;
+        int inspected;
+        internal bool TryInspect()=>!stopped && inspected++<3;
+        internal void Complete(IdleFocusResult result) { if(result!=IdleFocusResult.NotReady) stopped=true; }
+    }
+
+    // The native focus can still be on the main Qt window or its chat-list
+    // child after returning from the tray. The target of one scoped focus
+    // request is not the old focused child. Never accept arbitrary new focus
+    // after the click; only the verified pane hit may replace the old owner.
+    internal sealed record IdleFocusReceipt(ComposerPress Press,nint Destination)
+    {
+        internal nint For(ComposerPress press)=>ReferenceEquals(Press,press) ? Destination : 0;
+        internal static IdleFocusReceipt? Complete(ComposerPress press,nint dest,EditorOwnerProbe original,EditorOwnerProbe live,
+            bool downDelivered,bool upDelivered,bool sameFrame) =>
+            press.ExplicitForegroundPair && downDelivered && upDelivered && sameFrame && dest!=0 && original.CanInspectIdle && live.CanInspectIdle &&
+                (live==original || live.Editor==dest) ? new(press,dest) : null;
+    }
+
+    IdleFocusReceipt? idleFocus;
+    nint RequestedIdleEditor(ComposerPress press)=>idleFocus?.For(press) ?? 0;
+
+    internal static bool OwnedIdleDestination(nint dest,nint root,nint expected,uint thread,uint rootThread,uint pid,uint expectedPid) =>
+        dest!=0 && root!=0 && root==expected && thread!=0 && thread==rootThread && pid!=0 && pid==expectedPid;
+
+    // A focus request is not input permission. Only the original complete
+    // gesture, with the same main frame, title and optically proven empty
+    // composer, can issue it. A fresh visible caret is still mandatory.
+    IdleFocusResult TryFocusIdleComposer(ComposerPress press,Func<bool> samePending)
+    {
+        if (!press.ExplicitForegroundPair || !previewTextOnly || enterprise || press.Owner.AppName!="微信")
+            return IdleFocusResult.Denied;
+        var originFocus=ProbeEditorOwner();
+        if (!originFocus.CanInspectIdle || !press.FromPanelPresentation && originFocus.Editor!=press.ForegroundEditor)
+            return IdleFocusResult.Denied;
         var area=WeChatIdleComposer.Probe(rect.Width,rect.Height,590+composerOffset,composerShift);
         var title=new Rectangle(WeChatDraftHeader.TitleX+composerShift,WeChatDraftHeader.TitleY,
             WeChatDraftHeader.TitleWidth(rect.Width,composerShift),WeChatDraftHeader.TitleHeight);
-        bool CurrentOwner()=>samePending() && Current() && !DesktopLink.KeyDown(1) && !Interrupt() &&
+        bool SameVisibleFrame()=>samePending() && Current() && !DesktopLink.KeyDown(1) && !Interrupt() &&
             !DesktopLink.KeyDown(0x5b) && !DesktopLink.KeyDown(0x5c) &&
-            EditorOwner()==editor && OwnPane(title) && OwnPane(area) && SameHeader() &&
-            Current() && EditorOwner()==editor && samePending();
+            OwnPane(title) && SameHeader() && Current() && samePending();
+        bool SameBoundOwner()=>SameVisibleFrame() && ProbeEditorOwner()==originFocus;
+        bool CurrentOwner()=>SameBoundOwner() && OwnPane(area);
         System.Drawing.Point? Locate()=>Capture(area.Left,area.Top,area.Width,area.Height,WeChatIdleComposer.Locate,null);
-        if (area.IsEmpty || !CurrentOwner())
-        { DraftTrace.Mark(DraftEvent.ForegroundPairIdleOwnerLost); return false; }
-        if (Locate() is not {} first || !CurrentOwner() || Locate()!=first)
-        { DraftTrace.Mark(DraftEvent.ForegroundPairIdleUnknown); return false; }
+        if (!SameBoundOwner())
+        { DraftTrace.Mark(DraftEvent.ForegroundPairIdleOwnerLost); return IdleFocusResult.Denied; }
+        if (area.IsEmpty || !OwnPane(area))
+        { DraftTrace.Mark(DraftEvent.ForegroundPairIdleUnknown); return IdleFocusResult.NotReady; }
+        if (Locate() is not {} first)
+        { DraftTrace.Mark(DraftEvent.ForegroundPairIdleUnknown); return IdleFocusResult.NotReady; }
+        if (!CurrentOwner())
+        { DraftTrace.Mark(DraftEvent.ForegroundPairIdleOwnerLost); return IdleFocusResult.Denied; }
+        if (Locate()!=first)
+        { DraftTrace.Mark(DraftEvent.ForegroundPairIdleUnknown); return IdleFocusResult.NotReady; }
 
         var point=new Point{X=origin.X+area.Left+first.X,Y=origin.Y+area.Top+first.Y};
         var dest=WindowFromPoint(point);
         var local=point;
-        if (dest==0 || dest!=editor || GetAncestor(dest,2)!=press.Owner.Handle ||
-            GetWindowThreadProcessId(dest,out var pid)==0 || pid!=press.Owner.ProcessId ||
+        var rootThread=GetWindowThreadProcessId(press.Owner.Handle,out var rootPid);
+        var thread=GetWindowThreadProcessId(dest,out var pid);
+        if (rootPid!=press.Owner.ProcessId ||
+            !OwnedIdleDestination(dest,GetAncestor(dest,2),press.Owner.Handle,thread,rootThread,pid,rootPid) ||
             !ScreenToClient(dest,ref local) || !GetClientRect(dest,out var client) ||
             local.X<0 || local.Y<0 || local.X>=client.Width || local.Y>=client.Height ||
             !CurrentOwner() || WindowFromPoint(point)!=dest)
-        { DraftTrace.Mark(DraftEvent.ForegroundPairIdleOwnerLost); return false; }
+        { DraftTrace.Mark(DraftEvent.ForegroundPairIdleOwnerLost); return IdleFocusResult.Denied; }
 
         // Target only the measured empty text field, never the desktop cursor,
         // a chat row, the send control, a saved point, or a background window.
@@ -46,13 +85,16 @@ internal sealed partial class WeChatDraftQa
         nint xy=(local.Y<<16)|local.X;
         const uint blockAbortIfHung=0x0003;
         DraftTrace.Mark(DraftEvent.ForegroundPairIdleFocusRequested);
+        idleFocus=null;
         var downResult=SendMessageTimeoutW(dest,0x0201,1,xy,blockAbortIfHung,80,out _);
-        if (GetWindowThreadProcessId(dest,out var after)==0 || after!=pid || GetAncestor(dest,2)!=press.Owner.Handle)
-            return false;
+        var after=GetWindowThreadProcessId(dest,out var afterPid);
+        if (!OwnedIdleDestination(dest,GetAncestor(dest,2),press.Owner.Handle,after,rootThread,afterPid,rootPid))
+            return IdleFocusResult.Requested;
         var upResult=SendMessageTimeoutW(dest,0x0202,0,xy,blockAbortIfHung,80,out _);
-        bool possible=downResult!=0 && upResult!=0 && CurrentOwner();
-        DraftTrace.Mark(possible ? DraftEvent.ForegroundPairIdleFocusResult : DraftEvent.ForegroundPairIdleOwnerLost);
-        return possible;
+        var live=ProbeEditorOwner();
+        idleFocus=IdleFocusReceipt.Complete(press,dest,originFocus,live,downResult!=0,upResult!=0,SameVisibleFrame());
+        DraftTrace.Mark(idleFocus!=null ? DraftEvent.ForegroundPairIdleFocusResult : DraftEvent.ForegroundPairIdleOwnerLost);
+        return IdleFocusResult.Requested;
     }
 
     [DllImport("user32.dll")] static extern bool ScreenToClient(nint hwnd,ref Point point);
