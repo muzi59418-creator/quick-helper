@@ -41,18 +41,30 @@ internal sealed partial class WeChatDraftQa
         DraftTrace.Mark(DraftEvent.ForegroundPairPanelArrival);
     }
 
+    internal static WeChatComposerLayout.Profile? PanelGestureLayout(WeChatComposerLayout.Profile? fixedGestureLayout,
+        Func<WeChatComposerLayout.Profile?> measure) => fixedGestureLayout ?? measure();
+
     // Both windows are physically visible side by side. While our sidebar is
     // foreground, inspect only the still-visible native header, never an
     // overlapped or hidden background area. Keep only a transient hash.
-    WeChatDraftHeader? CurrentPanelHeader(TargetWindow owner,DesktopLink.Rect box)
+    WeChatDraftHeader? CurrentPanelHeader(TargetWindow owner,DesktopLink.Rect box,out WeChatComposerLayout.Profile layout,
+        WeChatComposerLayout.Profile? fixedGestureLayout=null)
     {
-        int w=WeChatDraftHeader.Width(box.Width);
-        int x=box.Left+WeChatDraftHeader.X, y=box.Top+WeChatDraftHeader.Y;
+        layout=default;
         bool CurrentWindow() => DesktopLink.GetForegroundWindow()==sidebar &&
             DesktopLink.IsWindowVisible(sidebar) && !DesktopLink.IsIconic(sidebar) &&
             DesktopLink.IsWindowVisible(owner.Handle) && !DesktopLink.IsIconic(owner.Handle) &&
             DesktopLink.Alive(owner) && DesktopLink.GetDpiForWindow(owner.Handle)==96 &&
             DesktopLink.GetWindowRect(owner.Handle,out var bounds) && bounds.Equals(box);
+        // Before pairing, measure the still-visible geometry once. Rechecking
+        // the same pending gesture samples only its already-measured header;
+        // a paint of the background composer is not proof of a different chat.
+        // TryFillCore measures the active original editor again before input.
+        if ((PanelGestureLayout(fixedGestureLayout,()=>ResolvePersonalComposerLayout(owner.Handle,box,true,CurrentWindow))) is not {} measured)
+            return null;
+        layout=measured;
+        int w=WeChatDraftHeader.Width(box.Width,measured.Shift);
+        int x=box.Left+WeChatDraftHeader.X, y=box.Top+WeChatDraftHeader.Y;
         bool Owned()
         {
             if (!CurrentWindow()) return false;
@@ -64,7 +76,7 @@ internal sealed partial class WeChatDraftQa
         }
         if (box.Width is <WeChatComposerLayout.MinFrameWidth or >WeChatComposerLayout.MaxFrameWidth ||
             box.Height is <680 or >1300 || !Owned()) return null;
-        var header=CaptureAbsolute(x,y,w,WeChatDraftHeader.Height,WeChatDraftHeader.ReadVisibleTitle,null);
+        var header=CaptureAbsolute(x,y,w,WeChatDraftHeader.Height,b=>WeChatDraftHeader.ReadVisibleTitle(b,measured.Shift),null);
         return Owned() ? header : null;
     }
 
@@ -75,7 +87,7 @@ internal sealed partial class WeChatDraftQa
                 arrival.Box,Environment.TickCount64) || mixedWatch!=null || returnGap.Active ||
             returningForCaret!=null || activating!=null || Interrupt() ||
             !WeChatAttachmentTrial.ClientVersionMatches(arrival.Bound.ProcessId,false)) return false;
-        var header=CurrentPanelHeader(arrival.Bound,arrival.Box);
+        var header=CurrentPanelHeader(arrival.Bound,arrival.Box,out var layout);
         if (header==null || header.SearchActive || !ReferenceEquals(panelArrival,arrival) ||
             !arrival.Allows(boundCandidate?.Invoke(sidebar,false),sidebar,DesktopLink.GetForegroundWindow(),
                 arrival.Box,Environment.TickCount64))
@@ -87,6 +99,7 @@ internal sealed partial class WeChatDraftQa
         Disarm();
         enterprise=false;
         rect=arrival.Box;
+        composerShift=layout.Shift; composerOffset=layout.Offset;
         origin=new Point {X=rect.Left,Y=rect.Top};
         target=arrival.Bound; proof=header.Title; verifiedAt=Environment.TickCount64;
         awaitingCaret=new(arrival.Bound,rect,proof,verifiedAt,WideCaret:true,ReturnFromOwnPanel:true,
@@ -96,7 +109,8 @@ internal sealed partial class WeChatDraftQa
         return true;
     }
 
+    WeChatDraftHeader? GesturePanelHeader(ComposerPress click) =>
+        CurrentPanelHeader(click.Owner,click.Rect,out _,new(composerOffset,composerShift));
     bool SamePanelPresentation(ComposerPress click) =>
-        CurrentPanelHeader(click.Owner,click.Rect) is {SearchActive:false} visible &&
-        CryptographicOperations.FixedTimeEquals(click.Title,visible.Title);
+        WeChatDraftHeader.GestureFailure(GesturePanelHeader(click),click.Title,DesktopLink.GetForegroundWindow()==sidebar)==null;
 }

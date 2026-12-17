@@ -21,23 +21,29 @@ internal sealed record WeChatDraftHeader(bool SearchActive,byte[] Title)
     internal const int X=119,Y=33,SearchWidth=235,SearchBottom=82,Height=SearchBottom-Y,TitleX=311,TitleY=45,
         TitleHeight=28,Toolbar=160,MinTitle=WeChatComposerLayout.MinFrameWidth-TitleX-Toolbar,
         MaxTitle=WeChatComposerLayout.MaxFrameWidth-TitleX-Toolbar;
-    internal static int TitleWidth(int frameWidth) => Math.Clamp(frameWidth-TitleX-Toolbar,MinTitle,MaxTitle);
-    internal static int Width(int frameWidth) => TitleX-X+TitleWidth(frameWidth);
+    internal static int TitleWidth(int frameWidth,int shift=0) => Math.Clamp(frameWidth-TitleX-shift-Toolbar,MinTitle,MaxTitle);
+    internal static int Width(int frameWidth,int shift=0) => TitleX+shift-X+TitleWidth(frameWidth,shift);
 
     internal DraftEvent? Failure(byte[]? expected) => SearchActive ? DraftEvent.RecheckSearch :
         expected==null || !CryptographicOperations.FixedTimeEquals(Title,expected) ? DraftEvent.RecheckTitle : null;
 
-    internal static WeChatDraftHeader? Read(Bitmap frame)
+    internal static string? GestureFailure(WeChatDraftHeader? visible,byte[]? expected,bool sameForeground) =>
+        visible==null || expected==null ? "操作期间未能确认微信会话标题，请重新选择话术" :
+        visible.SearchActive ? "微信搜索仍处于活动状态，请退出搜索后重试" :
+        visible.Failure(expected)==DraftEvent.RecheckTitle ? "操作期间微信会话已切换，请重新选择话术" :
+        sameForeground ? null : "操作期间微信焦点已变化，请重新选择话术";
+
+    internal static WeChatDraftHeader? Read(Bitmap frame,int shift=0)
     {
-        int width=frame.Width, span=width-(TitleX-X);
+        int width=frame.Width, span=width-(TitleX+shift-X);
         if (span is <MinTitle or >MaxTitle || frame.Height!=Height) return null;
         return Sample<WeChatDraftHeader?>(frame,pixels =>
-            new(Search(pixels,width),HashTitle(pixels,width,TitleX-X,TitleY-Y,span)),null);
+            new(Search(pixels,width),HashTitle(pixels,width,TitleX+shift-X,TitleY-Y,span)),null);
     }
 
-    internal static WeChatDraftHeader? ReadVisibleTitle(Bitmap frame)
+    internal static WeChatDraftHeader? ReadVisibleTitle(Bitmap frame,int shift=0)
     {
-        int width=frame.Width, x=TitleX-X, span=width-x;
+        int width=frame.Width, x=TitleX+shift-X, span=width-x;
         if (span is <MinTitle or >MaxTitle || frame.Height!=Height) return null;
         return Sample<WeChatDraftHeader?>(frame,pixels=>
         {

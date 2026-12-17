@@ -13,7 +13,7 @@ internal sealed partial class WeChatDraftQa
     {
         if (editor==0 || EditorOwner()!=editor || !SameHeader()) return false;
         int y=590+composerOffset;
-        var area=new Rectangle(ordinaryArrow?305:310,y,rect.Width-339,Math.Min(176,rect.Height-y-65));
+        var area=new Rectangle((ordinaryArrow?305:310)+composerShift,y,rect.Width-339-composerShift,Math.Min(176,rect.Height-y-65));
         if (area.Width is <300 or >WeChatMixedCaret.MaxBand || area.Height<64 || !OwnPane(area)) return false;
         bool found=Capture(area.X,area.Y,area.Width,area.Height,WeChatMixedCaret.HasVisibleCaret,false);
         if (!found && nearPress is {} hint &&
@@ -31,7 +31,7 @@ internal sealed partial class WeChatDraftQa
 internal static class WeChatMixedCaret
 {
     // The verified control, not the old 805px window, bounds continuations.
-    internal const int MaxBand=WeChatComposerLayout.MaxFrameWidth-339;
+    internal const int MaxBand=WeChatComposerLayout.MaxFrameWidth-WeChatComposerLayout.MinStart-34;
     internal static Rectangle? NearPressArea(Rectangle owned,int x,int y)
     {
         if (!owned.Contains(x,y)) return null;

@@ -9,17 +9,17 @@ namespace ReplyMate;
 // pointer is optional and can only narrow an otherwise ambiguous caret scan.
 // This is route evidence, not a send ticket. No draft content is retained.
 internal sealed record ArrowComposerWitness(TargetWindow Owner,DesktopLink.Rect Rect,byte[] Header,nint Editor,
-    WeChatDraftQa.Point? Pointer,int ComposerOffset,bool Parked=false,long IdleObservedAt=-1)
+    WeChatDraftQa.Point? Pointer,int ComposerOffset,bool Parked=false,long IdleObservedAt=-1,int ComposerShift=0)
 {
     internal const int ReturnLifetime=1250;
     internal bool Idle=>IdleObservedAt>=0;
     internal bool IdleFresh(long now)=>!Idle || now-IdleObservedAt is >=0 and <=ReturnLifetime;
 
     internal static ArrowComposerWitness? FromOwnedCaret(TargetWindow owner,DesktopLink.Rect rect,byte[] header,
-        nint editor,WeChatDraftQa.Point? pointer,int offset,bool fullPaneCaret,bool nearPhysicalCaret)
+        nint editor,WeChatDraftQa.Point? pointer,int offset,bool fullPaneCaret,bool nearPhysicalCaret,int shift=0)
     {
         if (editor==0 || !fullPaneCaret && (!nearPhysicalCaret || pointer==null)) return null;
-        return new(owner,rect,header,editor,pointer,offset);
+        return new(owner,rect,header,editor,pointer,offset,ComposerShift:shift);
     }
 
     // An observed direct transition to our panel can preserve route identity
@@ -121,10 +121,11 @@ internal sealed partial class WeChatDraftQa
         if (now-lastArrowWitnessProbe<(mightBeInComposer ? 65 : 120) &&
             (pressed==down || pointerRoot==sidebar) && (witnessPointerInside || !mightBeInComposer)) return;
         lastArrowWitnessProbe=now;
-        if (ResolvePersonalComposerOffset(owner.Handle,box,true) is not int offset)
+        if (ResolvePersonalComposerLayout(owner.Handle,box,true) is not {} layout)
         { RevokeArrowWitness(); return; }
+        int offset=layout.Offset,shift=layout.Shift;
         bool pointerInside=mightBeInComposer &&
-            PointerInPersonalComposer(cursor.X-box.Left,cursor.Y-box.Top,box.Width,box.Height,offset);
+            PointerInPersonalComposer(cursor.X-box.Left,cursor.Y-box.Top,box.Width,box.Height,offset,shift);
         if (!pointerInside && pressed && pointerRoot!=sidebar)
         {
             if(arrowWitness!=null) TraceWitness(ArrowStage.ArrowWitnessOtherPress);
@@ -149,10 +150,10 @@ internal sealed partial class WeChatDraftQa
             return;
         }
         int y=590+offset;
-        var area=new Rectangle(305,y,box.Width-339,Math.Min(176,box.Height-y-65));
+        var area=new Rectangle(305+shift,y,box.Width-339-shift,Math.Min(176,box.Height-y-65));
         Point? hint=pointerInside ? new Point {X=cursor.X-box.Left,Y=cursor.Y-box.Top} : null;
         Rectangle headerArea=new(WeChatDraftHeader.X,WeChatDraftHeader.Y,
-            WeChatDraftHeader.Width(box.Width),WeChatDraftHeader.Height);
+            WeChatDraftHeader.Width(box.Width,shift),WeChatDraftHeader.Height);
         bool Owns(int x,int py)
         {
             var at=WindowFromPoint(new Point {X=box.Left+x,Y=box.Top+py});
@@ -169,7 +170,7 @@ internal sealed partial class WeChatDraftQa
             CaptureAbsolute(box.Left+region.Left,box.Top+region.Top,region.Width,region.Height,visitor,fallback);
 
         if (area.Width is <300 or >WeChatMixedCaret.MaxBand || area.Height<64 ||
-            !Owned(headerArea) || Sample(headerArea,WeChatDraftHeader.Read,null) is not {SearchActive:false} frame)
+            !Owned(headerArea) || Sample(headerArea,b=>WeChatDraftHeader.ReadVisibleTitle(b,shift),null) is not {SearchActive:false} frame)
         {
             if (!CrossedToOwnPanel())
             { arrowWitness=null; TraceWitness(ArrowStage.ArrowWitnessHeaderDenied); }
@@ -177,7 +178,7 @@ internal sealed partial class WeChatDraftQa
         }
         if (prior!=null)
         {
-            if (prior.Reproof(owner,box,frame.Title,state.Editor)) hint ??= prior.Pointer;
+            if (prior.ComposerShift==shift && prior.ComposerOffset==offset && prior.Reproof(owner,box,frame.Title,state.Editor)) hint ??= prior.Pointer;
             else
             {
                 // A live selection in the same Weixin HWND is a new composer
@@ -190,16 +191,16 @@ internal sealed partial class WeChatDraftQa
         bool nearCaret=arrowHandoff && !fullCaret && hint is {} p &&
             WeChatMixedCaret.NearPressArea(area,p.X,p.Y) is {} nearby && Owned(nearby) &&
             Sample(nearby,WeChatMixedCaret.HasVisibleCaret,false);
-        var witnessed=ArrowComposerWitness.FromOwnedCaret(owner,box,frame.Title,state.Editor,hint,offset,fullCaret,nearCaret);
+        var witnessed=ArrowComposerWitness.FromOwnedCaret(owner,box,frame.Title,state.Editor,hint,offset,fullCaret,nearCaret,shift);
         if (witnessed==null && !pressed && !down)
         {
             // A transition to our sidebar (including accessibility
             // activation) can precede WM_MOUSEACTIVATE. Retain only a fresh,
             // confirmed idle composer, never the previous chat's coordinates.
             // Re-read the editor in the foreground before any focus request.
-            var idle=WeChatIdleComposer.Probe(box.Width,box.Height,y);
+            var idle=WeChatIdleComposer.Probe(box.Width,box.Height,y,shift);
             if (!idle.IsEmpty && Owned(idle) && Sample(idle,WeChatIdleComposer.Locate,null)!=null)
-                witnessed=new(owner,box,frame.Title,state.Editor,null,offset,IdleObservedAt:now);
+                witnessed=new(owner,box,frame.Title,state.Editor,null,offset,IdleObservedAt:now,ComposerShift:shift);
             else if(arrowWitness?.Idle==true)
                 RevokeArrowWitness();
         }
@@ -209,7 +210,7 @@ internal sealed partial class WeChatDraftQa
             return;
         }
         if (!StillNative() || pointerInside && GetAncestor(WindowFromPoint(cursor),2)!=owner.Handle ||
-            !Owned(headerArea) || Sample(headerArea,WeChatDraftHeader.Read,null) is not {SearchActive:false} same ||
+            !Owned(headerArea) || Sample(headerArea,b=>WeChatDraftHeader.ReadVisibleTitle(b,shift),null) is not {SearchActive:false} same ||
             !CryptographicOperations.FixedTimeEquals(frame.Title,same.Title) || !StillNative())
         {
             if (!CrossedToOwnPanel()) RevokeArrowWitness();
@@ -252,14 +253,14 @@ internal sealed partial class WeChatDraftQa
     bool AdoptParkedArrowWitness(ArrowComposerWitness witness,TargetWindow owner)
     {
         if (!IsParkedArrowWitness(witness,owner) || Interrupt() ||
-            witness.Pointer is {} p && !PointerInPersonalComposer(p.X,p.Y,witness.Rect.Width,witness.Rect.Height,witness.ComposerOffset))
+            witness.Pointer is {} p && !PointerInPersonalComposer(p.X,p.Y,witness.Rect.Width,witness.Rect.Height,witness.ComposerOffset,witness.ComposerShift))
             return false;
         arrowWitness=null;
         Disarm();
         enterprise=false;
         rect=witness.Rect;
         origin=new Point { X=rect.Left,Y=rect.Top };
-        composerOffset=witness.ComposerOffset;
+        composerOffset=witness.ComposerOffset; composerShift=witness.ComposerShift;
         target=witness.Owner;
         proof=witness.Header;
         verifiedAt=Environment.TickCount64;

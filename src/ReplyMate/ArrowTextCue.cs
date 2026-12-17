@@ -12,7 +12,7 @@ internal sealed partial class WeChatDraftQa
     bool ArrowTextTailCaret(nint editor)
     {
         if (editor==0 || EditorOwner()!=editor || !SameHeader()) return false;
-        var pane=ArrowTextCue.Area(rect.Width,rect.Height,590+composerOffset);
+        var pane=ArrowTextCue.Area(rect.Width,rect.Height,590+composerOffset,composerShift);
         return !pane.IsEmpty && OwnPane(pane) &&
             Capture(pane.X,pane.Y,pane.Width,pane.Height,WeChatMixedCaret.HasTextTailCaret,false) &&
             Current() && EditorOwner()==editor;
@@ -22,11 +22,11 @@ internal sealed partial class WeChatDraftQa
 internal sealed class ArrowTextCue(byte[] before)
 {
     internal const int MaxHeight=300;
-    internal static Rectangle Area(int width,int height,int y)
+    internal static Rectangle Area(int width,int height,int y,int shift=0)
     {
         // Twelve extra pixels below the old cap, stopping before the toolbar
         // in the short profiles and preserving an inset from the pane divider.
-        int left=width is >=791 and <=793 && height is >=943 and <=945 ? 320 : 313;
+        int left=shift==0 && width is >=791 and <=793 && height is >=943 and <=945 ? 320 : 313+shift;
         int h=Math.Min(MaxHeight,height-y-52);
         if (width is <WeChatComposerLayout.MinFrameWidth or >WeChatComposerLayout.MaxFrameWidth ||
             y<height-355 || y<0 || h<64)

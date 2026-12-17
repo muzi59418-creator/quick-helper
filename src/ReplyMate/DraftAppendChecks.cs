@@ -20,7 +20,7 @@ internal static class DraftAppendChecks
     static readonly byte[] Title={1,7,4};
     static void Check(bool ok) { if(!ok) throw new InvalidOperationException("合成续填检查失败"); }
 
-    static DraftSurface? Picture(string kind,int width=430,int height=106)
+    static DraftSurface? Picture(string kind,int width=430,int height=106,int shift=0)
     {
         using var picture=new G.Bitmap(width,height);
         using var brush=new G.SolidBrush(G.Color.FromArgb(6,193,96));
@@ -38,7 +38,7 @@ internal static class DraftAppendChecks
             }
             if (kind!="blink") g.FillRectangle(brush,kind=="empty" ? 2 : 182,2,kind=="wide" ? 8 : 2,19);
         }
-        return DraftSurface.Read(picture);
+        return DraftSurface.Read(picture,out _,shift);
     }
     static DraftAppend New() => new(Chat,Box,Title,6,(nint)9,new G.Rectangle(312,690,430,106),Picture("empty")!,100);
     internal static void Surface()
@@ -122,6 +122,10 @@ internal static class DraftAppendChecks
             DraftSurface.Band(792,944,320,500)==null && DraftSurface.Band(792,944,320,769)==null &&
             DraftSurface.Band(792,944,347,700)==null && DraftSurface.Band(792,944,304,700)==null &&
             Picture("first",279,70)==null && Picture("first",1122,114)==null);
+        Check(DraftSurface.Band(1450,1300,295,1070,-10) is {Width:1131,Height:114} &&
+            DraftSurface.Band(1450,1300,294,1070,-10)==null &&
+            Picture("first",1131,114,-10)!=null && Picture("farTail",1131,114,-10)==null &&
+            Picture("first",1132,114,-10)==null);
     }
     internal static void Guards()
     {

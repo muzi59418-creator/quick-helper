@@ -44,7 +44,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     DesktopLink.Rect rect;
     Point origin;
     bool enterprise;
-    int composerOffset;
+    int composerOffset, composerShift;
     byte[]? proof;
     long verifiedAt = -1;
     bool down;
@@ -144,8 +144,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
     internal const string RetryHint="未确认微信输入框";
     internal event Action<TargetWindow>? FreshComposer;
 
-    internal static bool PointerInPersonalComposer(int x,int y,int width,int height,int offset) =>
-        x >= 310 && x < Math.Min(778,width-16) &&
+    internal static bool PointerInPersonalComposer(int x,int y,int width,int height,int offset,int shift=0) =>
+        x >= 310+shift && x < (shift==0 ? Math.Min(778,width-16) : width-16) &&
         y >= 590+offset && y < Math.Min(755+offset,height-60);
     internal static bool AutoClickIsFresh(long stamp,long now) => stamp >= 0 && now >= stamp && now-stamp <= 850;
     public long GestureEpoch { get; private set; }
@@ -197,9 +197,9 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         }
         else
         {
-            var matchedOffset = ResolvePersonalComposerOffset(supplied.Handle,rect,previewTextOnly);
-            if (matchedOffset == null) return FailConfirmation($"当前微信窗口布局尚未验收（{rect.Width}×{rect.Height}）");
-            composerOffset = matchedOffset.Value;
+            if (ResolvePersonalComposerLayout(supplied.Handle,rect,previewTextOnly) is not {} layout)
+                return FailConfirmation($"当前微信窗口布局尚未验收（{rect.Width}×{rect.Height}）");
+            composerOffset=layout.Offset; composerShift=layout.Shift;
             origin = new Point { X = rect.Left, Y = rect.Top };
             if (SearchActive()) return FailConfirmation("搜索框仍处于活动状态");
             if (requireVisibleCaret && !Caret())
@@ -397,8 +397,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             if (hadEditor) DraftTrace.Mark(DraftEvent.BindingComposePressReplaces,lastEditorAt);
             Disarm();
             if (DesktopLink.GetWindowRect(candidate.Handle,out var box)
-                && ResolvePersonalComposerOffset(candidate.Handle,box,true) is int offset
-                && PointerInPersonalComposer(p.X-box.Left,p.Y-box.Top,box.Width,box.Height,offset)
+                && ResolvePersonalComposerLayout(candidate.Handle,box,true) is {} layout
+                && PointerInPersonalComposer(p.X-box.Left,p.Y-box.Top,box.Width,box.Height,layout.Offset,layout.Shift)
                 && Supported(candidate) && DesktopLink.Alive(candidate)
                 && DesktopLink.GetDpiForWindow(candidate.Handle)==96 && DesktopLink.GetForegroundWindow()==foreground)
             {
@@ -760,7 +760,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             DesktopLink.IsIconic(foreground)) return null;
         return candidate;
     }
-    Rectangle StartingCaretPane()=>new(305,590+composerOffset,44,44);
+    Rectangle StartingCaretPane()=>new(305+composerShift,590+composerOffset,44,44);
 
     // A native Send invalidates the old append ticket and may reset the Qt
     // caret mid-blink. The first actual row press can open a one-shot probe
@@ -798,7 +798,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             DraftTrace.Mark(failure.Value); return false;
         }
         if (!DesktopLink.GetWindowRect(foreground,out var box) ||
-            ResolvePersonalComposerOffset(foreground,box,true) is not int offset)
+            ResolvePersonalComposerLayout(foreground,box,true) is not {} layout)
         { DraftTrace.Mark(DraftEvent.ForegroundPairWindowGeometry); return false; }
         if (DesktopLink.GetForegroundWindow()!=foreground)
         { DraftTrace.Mark(DraftEvent.ForegroundPairWindowShift); return false; }
@@ -806,8 +806,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         // the same native editor. Anchor this explicit click to the visible
         // header now; no earlier pending ticket may veto or retarget it.
         Disarm();
-        enterprise=false; rect=box; origin=new Point {X=box.Left,Y=box.Top}; composerOffset=offset;
-        var header=CaptureHeader();
+        enterprise=false; rect=box; origin=new Point {X=box.Left,Y=box.Top}; composerOffset=layout.Offset; composerShift=layout.Shift;
+        var header=CaptureHeader(requireVisible:true);
         if (header==null || header.SearchActive)
         {
             if(wideArrowOwner!=null) WeChatArrowTrace.Mark(ArrowStage.ArmWideHeader);
@@ -1099,9 +1099,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
                             if (!measured)
                             {
                                 if (!Current() || !SameHeader() ||
-                                    ResolvePersonalComposerOffset(click.Owner.Handle,click.Rect,true) is not int offset)
+                                    ResolvePersonalComposerLayout(click.Owner.Handle,click.Rect,true)!=new WeChatComposerLayout.Profile(composerOffset,composerShift))
                                 { DraftTrace.Mark(DraftEvent.ForegroundPairPanelComposerUnknown); return null; }
-                                composerOffset=offset;
                                 presentedEditor=EditorOwner();
                                 if (presentedEditor==0 || !SameHeader() || EditorOwner()!=presentedEditor)
                                 { DraftTrace.Mark(DraftEvent.ForegroundPairPanelComposerUnknown); return null; }
@@ -1241,8 +1240,9 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         return read != null && proof != null && CryptographicOperations.FixedTimeEquals(read,proof);
     }
 
-    WeChatDraftHeader? CaptureHeader() => Capture(WeChatDraftHeader.X,WeChatDraftHeader.Y,
-        WeChatDraftHeader.Width(rect.Width),WeChatDraftHeader.Height,WeChatDraftHeader.Read,null);
+    WeChatDraftHeader? CaptureHeader(bool requireVisible=false) => Capture(WeChatDraftHeader.X,WeChatDraftHeader.Y,
+        WeChatDraftHeader.Width(rect.Width,composerShift),WeChatDraftHeader.Height,
+        b=>requireVisible ? WeChatDraftHeader.ReadVisibleTitle(b,composerShift) : WeChatDraftHeader.Read(b,composerShift),null);
     bool SameHeader()
     {
         var frame=CaptureHeader();
@@ -1252,8 +1252,8 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         return false;
     }
 
-    byte[]? CaptureTitle(int? frameWidth=null) => !enterprise ? Capture(WeChatDraftHeader.TitleX,WeChatDraftHeader.TitleY,
-        WeChatDraftHeader.TitleWidth(frameWidth ?? rect.Width),WeChatDraftHeader.TitleHeight,WeChatDraftHeader.TitleOnly,null)
+    byte[]? CaptureTitle(int? frameWidth=null) => !enterprise ? Capture(WeChatDraftHeader.TitleX+composerShift,WeChatDraftHeader.TitleY,
+        WeChatDraftHeader.TitleWidth(frameWidth ?? rect.Width,composerShift),WeChatDraftHeader.TitleHeight,WeChatDraftHeader.TitleOnly,null)
         : Capture(422,26,128,28, b => {
         using var output = new MemoryStream();
         b.Save(output, System.Drawing.Imaging.ImageFormat.Bmp);
@@ -1286,7 +1286,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
             if (MixedContinuationCaret(EditorOwner(),ordinaryArrow:true,nearPress:hint)) return true;
             if (nativeArrowWork!=null || wholePane) return false;
         }
-        return Capture(305,590+composerOffset,44,44,b=>{
+        return Capture(305+composerShift,590+composerOffset,44,44,b=>{
             for(int x=0;x<b.Width;x++) { int run=0; for(int y=0;y<b.Height;y++)
                 { var c=b.GetPixel(x,y); if(c.G-c.R>38 && c.G-c.B>23) { if(++run>=12)return true; } else run=0; }}
             return false;

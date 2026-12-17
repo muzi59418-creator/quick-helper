@@ -226,6 +226,65 @@ internal static class DraftFocusChecks
         Check(ok && requests==1 && reads==3 && now==40285,"双击后必须返回原会话重新看见光标");
     }
 
+    internal static void ArrowPanelReproof()
+    {
+        foreach (int shift in new[]{0,53})
+        {
+            const int width=1085;
+            int headerWidth=WeChatDraftHeader.Width(width,shift);
+            using var active=new System.Drawing.Bitmap(headerWidth,WeChatDraftHeader.Height);
+            using var inactive=new System.Drawing.Bitmap(headerWidth,WeChatDraftHeader.Height);
+            int left=WeChatDraftHeader.TitleX+shift-WeChatDraftHeader.X,top=WeChatDraftHeader.TitleY-WeChatDraftHeader.Y;
+            void Draw(System.Drawing.Bitmap frame,int neutral)
+            {
+                using var g=System.Drawing.Graphics.FromImage(frame);
+                g.Clear(System.Drawing.Color.FromArgb(neutral,neutral,neutral));
+                using var ink=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(35,35,35));
+                for (int x=left+7;x<left+75;x+=6) g.FillRectangle(ink,x,top+3,3,11);
+            }
+            Draw(active,250); Draw(inactive,250);
+            // The editor's gray edge can disappear on a panel repaint even
+            // though the still-owned title is fully visible and unchanged.
+            int observations=0;
+            WeChatComposerLayout.Profile layout=new(105,shift);
+            var recorded=WeChatDraftQa.PanelGestureLayout(null,()=>{observations++;return layout;});
+            var retained=WeChatDraftQa.PanelGestureLayout(recorded,()=>{observations++;return null;});
+            Check(recorded==layout && retained==layout && observations==1,
+                "抬起时不应用非前台输入框的重绘结果替换本次实测几何。");
+            var pressed=WeChatDraftHeader.ReadVisibleTitle(active,shift);
+            var released=WeChatDraftHeader.ReadVisibleTitle(inactive,shift);
+            Check(pressed!=null && released!=null &&
+                WeChatDraftHeader.GestureFailure(released,pressed.Title,true)==null,
+                "前台切到自己的侧栏时，仍需读取同一个当前可见标题。");
+            int sends=0;
+            var action=new WeChatArrowTrial.Pending(()=>WeChatDraftHeader.GestureFailure(released,pressed!.Title,true)==null,
+                ()=>{sends++; return WeChatArrowOutcome.Requested;});
+            bool focused=false;
+            var awaiting=new WeChatDraftQa.ComposerPress(Chat,new(),pressed!.Title,51,9,WideCaret:true,ExplicitForegroundPair:true);
+            Check(awaiting.Confirm(Chat,new(),released!.Title,181,true,false,focused,editor:9)==false && sends==0,
+                "侧栏看到的标题仅允许重验，不等于已找到了编辑框。");
+            focused=true;
+            Check(awaiting.Confirm(Chat,new(),released.Title,181,true,false,focused,editor:9)==true,
+                "回到原会话且看到实时光标后才允许预填。");
+            action.PrefillAccepted();
+            Check(action.Finish(true,()=>focused)==WeChatArrowOutcome.Requested &&
+                action.Finish(true,()=>true)==WeChatArrowOutcome.NoPrefill && sends==1,
+                "同名同框一次原生请求，不因重验证重复发送。");
+            // Change real title ink at the very end. Do not mask the changed
+            // title just because the short prefix or overall background agrees.
+            inactive.SetPixel(headerWidth-2,top+10,System.Drawing.Color.Black);
+            var changed=WeChatDraftHeader.ReadVisibleTitle(inactive,shift);
+            Check(WeChatDraftHeader.GestureFailure(changed,pressed.Title,true)?.Contains("会话已切换")==true,
+                "同前缀但末尾改变，必须撤销当前操作。");
+            Check(WeChatDraftHeader.GestureFailure(null,pressed.Title,true)?.Contains("未能确认微信会话标题")==true &&
+                WeChatDraftHeader.GestureFailure(released,pressed.Title,false)?.Contains("焦点已变化")==true,
+                "界面不可见、标题空或第三方接管焦点时，拒绝但不冒称切换会话。");
+            for(int x=0;x<132;x++) inactive.SetPixel(x,0,System.Drawing.Color.Green);
+            Check(WeChatDraftHeader.GestureFailure(WeChatDraftHeader.ReadVisibleTitle(inactive,shift),pressed.Title,true)
+                ?.Contains("搜索")==true,"激活搜索不能通过正常发消息的验收。");
+        }
+    }
+
     internal static void FirstConversationIsNotSearch()
     {
         const int frameWidth=778;
@@ -253,6 +312,108 @@ internal static class DraftFocusChecks
         using var activeSearch=screen.Clone(searchRect,screen.PixelFormat);
         Check(WeChatDraftHeader.Read(active)!.Failure(ready.Title)==DraftEvent.RecheckSearch &&
             WeChatDraftHeader.SearchOnly(activeSearch),"真正的搜索提示没有阻断填入。");
+    }
+
+    internal static void MovedComposerSeam()
+    {
+        static System.Drawing.Color Gray(int tone)=>System.Drawing.Color.FromArgb(tone,tone,tone);
+        foreach(var (width,height,left,top) in new[]{(792,944,317,695),(1085,800,369,486),(1180,930,428,633)})
+        {
+            using var window=new System.Drawing.Bitmap(width,height);
+            int right=width-16,bottom=height-(left==369?13:16);
+            using(var g=System.Drawing.Graphics.FromImage(window))
+            {
+                g.Clear(Gray(250));
+                using var list=new System.Drawing.SolidBrush(Gray(238));
+                using var border=new System.Drawing.Pen(Gray(226));
+                using var hint=new System.Drawing.SolidBrush(Gray(202));
+                using var inactive=new System.Drawing.SolidBrush(Gray(237));
+                using var label=new System.Drawing.SolidBrush(Gray(160));
+                g.FillRectangle(list,0,0,left-9,height);
+                g.DrawRectangle(border,left,top,right-left,bottom-top);
+                for(int x=left+15;x<left+147;x+=4) g.FillRectangle(hint,x,top+15,1,16);
+                // Taller disabled button: old bottom-22 probe's background
+                // sample hits the button itself; the target must still be idle.
+                g.FillRectangle(inactive,right-63,bottom-(left==369?44:37),52,left==369?37:30);
+                for(int x=right-49;x<right-23;x+=3) g.FillRectangle(label,x,bottom-(left==369?32:28),1,12);
+                using var title=new System.Drawing.SolidBrush(Gray(90)); g.FillRectangle(title,left+12,49,85,12);
+            }
+            var probe=WeChatComposerLayout.LiveProbe(width,height);
+            WeChatComposerLayout.Profile? Sample(System.Drawing.Bitmap input) =>
+                WeChatComposerLayout.Measure(probe,(x,y)=>input.GetPixel(probe.Left+x,probe.Top+y).ToArgb());
+            var measured=Sample(window);
+            Check(measured!=null && measured.Value.Shift==left-316 && measured.Value.Offset==top+5-590,
+                "横边、竖边应找出同一输入框的移动量。");
+            var profile=measured!.Value;
+            var idle=WeChatIdleComposer.Probe(width,height,590+profile.Offset,profile.Shift);
+            using var idlePixels=window.Clone(idle,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            Check(WeChatIdleComposer.Locate(idlePixels) is {} p && p.X+idle.Left>left+80 &&
+                p.X+idle.Left<right-80 && p.Y+idle.Top>top+30 && p.Y+idle.Top<bottom-45,
+                "按当前输入框的边缘才可请求聚焦，不能点到会话列表或发送键。");
+            if(left>=369)
+            {
+                using var old=window.Clone(WeChatIdleComposer.Probe(width,height,590+profile.Offset),
+                    System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                Check(WeChatIdleComposer.Locate(old)==null,"同图以旧边栏坐标必须复现定位失败。");
+            }
+            var frame=new System.Drawing.Rectangle(WeChatDraftHeader.X,WeChatDraftHeader.Y,
+                WeChatDraftHeader.Width(width,profile.Shift),WeChatDraftHeader.Height);
+            using var first=window.Clone(frame,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            var header=WeChatDraftHeader.ReadVisibleTitle(first,profile.Shift);
+            Check(header is {SearchActive:false} &&
+                WeChatDraftHeader.Read(first,profile.Shift)?.Failure(header.Title)==null,
+                "移动后标题必须按同一坐标重新取样。");
+            using(var g=System.Drawing.Graphics.FromImage(window))
+            using(var ink=new System.Drawing.SolidBrush(Gray(155))) g.FillRectangle(ink,left+24,49,17,12);
+            using var second=window.Clone(frame,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            var changed=WeChatDraftHeader.Read(second,profile.Shift);
+            var bounds=new DesktopLink.Rect {Left=0,Top=0,Right=width,Bottom=height};
+            var press=new WeChatDraftQa.ComposerPress(Chat,bounds,header!.Title,100,9,WideCaret:true,ExplicitForegroundPair:true);
+            Check(press.Confirm(Chat,bounds,header.Title,200,true,false,false,editor:9)==false &&
+                press.Confirm(Chat,bounds,header.Title,200,true,false,true,editor:9)==true &&
+                press.Confirm(Chat,bounds,changed?.Title,200,true,false,true,editor:9)==null &&
+                press.Confirm(Chat,bounds,header.Title,200,true,false,true,editor:14)==null,
+                "聚焦只是一项请求，须同标题/所有者的新鲜光标，切聊和其他窗口必须拒绝。");
+            var tail=ArrowTextCue.Area(width,height,590+profile.Offset,profile.Shift);
+            Check(!tail.IsEmpty && tail.Left>=left-3 && tail.Left<left+15 && width-tail.Right>=24,
+                "箭头的候选发送区必须跟随移动后的同一输入框。");
+            if(left>=369)
+            {
+                using(var g=System.Drawing.Graphics.FromImage(window))
+                using(var white=new System.Drawing.SolidBrush(Gray(250)))
+                using(var caret=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(7,193,96)))
+                {
+                    // A green caret-shaped element in the session list is
+                    // not a witness. Keep only the shifted native editor.
+                    g.FillRectangle(white,left-32,tail.Y+40,15,25);
+                    g.FillRectangle(caret,left-30,tail.Y+40,1,18);
+                }
+                using var foreign=window.Clone(tail,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                Check(!WeChatMixedCaret.HasTextTailCaret(foreign),"列表色块不能把聊天编辑框标为已激活。");
+                using(var g=System.Drawing.Graphics.FromImage(window))
+                using(var caret=new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(7,193,96)))
+                    g.FillRectangle(caret,left+25,tail.Y+50,1,18);
+                using var inside=window.Clone(tail,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                Check(WeChatMixedCaret.HasTextTailCaret(inside),"实际编辑框的新光标未通过。");
+            }
+            int calls=0;
+            bool current=true;
+            var submit=new WeChatArrowTrial.Pending(()=>current,()=>{calls++;return WeChatArrowOutcome.Requested;});
+            Check(submit.Finish(true,()=>true)==WeChatArrowOutcome.NoPrefill && calls==0,
+                "没有本次预填不能直接发送。");
+            submit=new(()=>current,()=>{calls++;return WeChatArrowOutcome.Requested;});
+            submit.PrefillAccepted(); current=false;
+            Check(submit.Finish(true,()=>true)==WeChatArrowOutcome.DraftOnly && calls==0,
+                "布局确认后发生切聊仍不应触发发送。");
+            submit=new(()=>true,()=>{calls++;return WeChatArrowOutcome.Requested;});
+            submit.PrefillAccepted();
+            Check(submit.Finish(true,()=>true)==WeChatArrowOutcome.Requested &&
+                submit.Finish(true,()=>true)==WeChatArrowOutcome.NoPrefill && calls==1,
+                "同编辑框内单箭头只触发一次。");
+            using(var g=System.Drawing.Graphics.FromImage(window))
+            using(var paint=new System.Drawing.SolidBrush(Gray(250))) g.FillRectangle(paint,left,top+4,4,72);
+            Check(Sample(window)==null,"不能把单条横线或图片当成输入框边缘。");
+        }
     }
 
     internal static void IdleComposer(bool positive)

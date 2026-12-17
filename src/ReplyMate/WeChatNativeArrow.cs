@@ -405,8 +405,8 @@ internal sealed partial class WeChatDraftQa : IOrdinaryWeChatArrow
     byte[]? ArrowCue(bool wholeText=false)
     {
         int y=590+composerOffset;
-        var area=wholeText ? ArrowTextCue.Area(rect.Width,rect.Height,y) :
-            new Rectangle(305,y,rect.Width-329,Math.Min(176,rect.Height-y-65));
+        var area=wholeText ? ArrowTextCue.Area(rect.Width,rect.Height,y,composerShift) :
+            new Rectangle(305+composerShift,y,rect.Width-329-composerShift,Math.Min(176,rect.Height-y-65));
         if (area.Width<250 || area.Width>WeChatMixedCaret.MaxBand+10 || area.Height<64 || !OwnPane(area)) return null;
         return Capture(area.X,area.Y,area.Width,area.Height,ArrowFingerprint,null);
     }

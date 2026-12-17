@@ -18,10 +18,10 @@ internal sealed record DraftSurface(int X,int Y,int Height,byte[] Ink,bool Blank
     const int FirstX=305, LastX=FirstX+44-1-2, RightInset=24;
     const int MinBand=WeChatComposerLayout.MinFrameWidth-LastX-RightInset,
         MaxBand=WeChatComposerLayout.MaxFrameWidth-FirstX-RightInset;
-    internal static Rectangle? Band(int width,int height,int left,int top)
+    internal static Rectangle? Band(int width,int height,int left,int top,int shift=0)
     {
         if (width is <WeChatComposerLayout.MinFrameWidth or >WeChatComposerLayout.MaxFrameWidth ||
-            height is <680 or >1300 || left is <FirstX or >LastX || top<height-352 || top>height-176) return null;
+            height is <680 or >1300 || (left<FirstX+shift || left>LastX+shift) || top<height-352 || top>height-176) return null;
         return new Rectangle(left,top,width-left-RightInset,Math.Min(114,height-top-106));
     }
     internal bool Same(DraftSurface? other) => other!=null && X==other.X && Y==other.Y &&
@@ -30,11 +30,11 @@ internal sealed record DraftSurface(int X,int Y,int Height,byte[] Ink,bool Blank
     // Only the measured light Weixin editor. An ambiguous caret, selection,
     // colored block, hidden continuation or ink after the caret cannot qualify.
     internal static DraftSurface? Read(Bitmap image)=>Read(image,out _);
-    internal static DraftSurface? Read(Bitmap image,out bool blinking)
+    internal static DraftSurface? Read(Bitmap image,out bool blinking,int shift=0)
     {
         blinking=false;
         int w=image.Width,h=image.Height;
-        if (w is <MinBand or >MaxBand || h is <70 or >114) return null;
+        if (w<MinBand || w>MaxBand-shift || h is <70 or >114) return null;
         int count=w*h;
         var rgba=ArrayPool<int>.Shared.Rent(count);
         try
@@ -364,7 +364,7 @@ internal sealed partial class WeChatDraftQa
     }
 
     DraftSurface? Pane(Rectangle area) => OwnPane(area)
-        ? Capture(area.X,area.Y,area.Width,area.Height,DraftSurface.Read,null) : null;
+        ? Capture(area.X,area.Y,area.Width,area.Height,b=>DraftSurface.Read(b,out _,composerShift),null) : null;
 
     void PrepareAppend(DraftAppend? prior,Action<DraftSurface,Rectangle,IntPtr> seed)
     {
@@ -379,8 +379,8 @@ internal sealed partial class WeChatDraftQa
         // Locate the original empty insertion point using the existing witness
         // box, then restrict all work to the text band (no history or toolbar).
         int y=590+composerOffset;
-        if (!OwnPane(new(305,y,44,44))) return;
-        var start=Capture(305,y,44,44,b=>{
+        if (!OwnPane(StartingCaretPane())) return;
+        var start=Capture(305+composerShift,y,44,44,b=>{
             for (int x=0;x<b.Width;x++)
             {
                 int run=0;
@@ -395,8 +395,8 @@ internal sealed partial class WeChatDraftQa
             return (-1,-1);
         },(-1,-1));
         if (start.Item1<0) { DraftTrace.Mark(DraftEvent.AppendAnchor); return; }
-        int left=305+Math.Max(0,start.Item1-2), top=y+Math.Max(0,start.Item2-2);
-        if (DraftSurface.Band(rect.Width,rect.Height,left,top) is not Rectangle area ||
+        int left=305+composerShift+Math.Max(0,start.Item1-2), top=y+Math.Max(0,start.Item2-2);
+        if (DraftSurface.Band(rect.Width,rect.Height,left,top,composerShift) is not Rectangle area ||
             Pane(area) is not {Blank:true} blank ||
             blank.X>2 || blank.Y>2 || EditorOwner()!=focus)
         { DraftTrace.Mark(DraftEvent.AppendNotEmpty); return; }
@@ -417,7 +417,7 @@ internal sealed partial class WeChatDraftQa
     {
         bool off=false;
         var actual=OwnPane(a) ? Capture(a.X,a.Y,a.Width,a.Height,
-            b=>DraftSurface.Read(b,out off),null) : null;
+            b=>DraftSurface.Read(b,out off,composerShift),null) : null;
         blinking=off;
         return actual;
     }
@@ -591,14 +591,24 @@ internal sealed partial class WeChatDraftQa
         {
             if (!OriginalGesture()) return false;
             if (!previewTextOnly) return true;
-            if (DesktopLink.GetForegroundWindow()==sidebar)
+            var observed=DesktopLink.GetForegroundWindow();
+            WeChatDraftHeader? visible=null;
+            if (observed==sidebar)
             {
-                if (awaitingCaret is not {FromPanelPresentation:true} panel || SamePanelPresentation(panel)) return true;
+                if (awaitingCaret is not {FromPanelPresentation:true} panel) return true;
+                visible=GesturePanelHeader(panel);
+                if (WeChatDraftHeader.GestureFailure(visible,proof,DesktopLink.GetForegroundWindow()==sidebar)==null)
+                    return true;
                 DraftTrace.Mark(DraftEvent.ForegroundPairPanelTitleChanged);
             }
-            else if (Current() && SameHeader() && Current()) return true;
+            else if (Current())
+            {
+                visible=CaptureHeader(requireVisible:true);
+                if (WeChatDraftHeader.GestureFailure(visible,proof,Current())==null) return true;
+            }
+            var failure=WeChatDraftHeader.GestureFailure(visible,proof,false);
             Disarm();
-            GestureBlock="操作期间微信会话已切换，请重新选择话术";
+            GestureBlock=failure;
             return false;
         }
         var active=DesktopLink.GetForegroundWindow();

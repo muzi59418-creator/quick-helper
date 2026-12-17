@@ -237,7 +237,9 @@ internal sealed partial class WeChatDraftQa
 
     ImageCue? CurrentImage(int? divider=null,PictureSource? source=null)
     {
-        var area=ImageReceiptArea(rect.Width,rect.Height,590+composerOffset);
+                var area=ImageReceiptArea(rect.Width,rect.Height,590+composerOffset);
+        if (composerShift!=0 && !area.IsEmpty)
+            area = new Rectangle(area.Left+composerShift,area.Top,area.Width-composerShift,area.Height);
         if (area.Width<250 || area.Width>WeChatMixedCaret.MaxBand+10 || area.Height<64 || !OwnPane(area)) return null;
         return Capture<ImageCue?>(area.X,area.Y,area.Width,area.Height,image=>{
             var pixels=new int[image.Width*image.Height];

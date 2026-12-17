@@ -17,9 +17,9 @@ internal sealed partial class WeChatDraftQa
         if (!press.ExplicitForegroundPair || !previewTextOnly || enterprise || press.Owner.AppName!="微信") return false;
         var editor=press.FromPanelPresentation ? EditorOwner() : press.ForegroundEditor;
         if (editor==0) return false;
-        var area=WeChatIdleComposer.Probe(rect.Width,rect.Height,590+composerOffset);
-        var title=new Rectangle(WeChatDraftHeader.TitleX,WeChatDraftHeader.TitleY,
-            WeChatDraftHeader.TitleWidth(rect.Width),WeChatDraftHeader.TitleHeight);
+        var area=WeChatIdleComposer.Probe(rect.Width,rect.Height,590+composerOffset,composerShift);
+        var title=new Rectangle(WeChatDraftHeader.TitleX+composerShift,WeChatDraftHeader.TitleY,
+            WeChatDraftHeader.TitleWidth(rect.Width,composerShift),WeChatDraftHeader.TitleHeight);
         bool CurrentOwner()=>samePending() && Current() && !DesktopLink.KeyDown(1) && !Interrupt() &&
             !DesktopLink.KeyDown(0x5b) && !DesktopLink.KeyDown(0x5c) &&
             EditorOwner()==editor && OwnPane(title) && OwnPane(area) && SameHeader() &&
@@ -66,18 +66,18 @@ internal sealed partial class WeChatDraftQa
 // caret, and ambiguous or obstructed shapes must not initiate any mouse event.
 internal static class WeChatIdleComposer
 {
-    internal static Rectangle Probe(int width,int height,int band)
+    internal static Rectangle Probe(int width,int height,int band,int shift=0)
     {
         int top=band-24;
         if (width is <WeChatComposerLayout.MinFrameWidth or >WeChatComposerLayout.MaxFrameWidth ||
             height is <680 or >1300 || top<0 || height-top is <135 or >385) return Rectangle.Empty;
-        return new Rectangle(305,top,width-315,height-top-11);
+        return new Rectangle(305+shift,top,width-315-shift,height-top-11);
     }
 
     internal static Point? Locate(Bitmap image)
     {
         int w=image.Width,h=image.Height;
-        if (w is <335 or >1135 || h is <124 or >374) return null;
+        if (w is <335 or >WeChatComposerLayout.MaxIdleWidth || h is <124 or >374) return null;
         var pixels=ArrayPool<int>.Shared.Rent(w*h);
         try
         {
@@ -122,7 +122,7 @@ internal static class WeChatIdleComposer
             }
             return -1;
         }
-        int bottom=Edge(h-4,-1,23,(y,x)=>pixel(x,y),w);
+        int bottom=Edge(h-2,-1,25,(y,x)=>pixel(x,y),w);
         if (bottom-top<95) return null;
         int span=bottom-top-38;
         int left=Edge(6,1,20,(x,y)=>pixel(x,top+y),span);
@@ -131,21 +131,29 @@ internal static class WeChatIdleComposer
 
         // Disabled button: pale fill at both ends, darker neutral label,
         // surrounding space lighter still. A green send button is not idle.
-        int footer=bottom-22;
-        foreach(int dx in new[]{17,57})
+        bool DisabledButton(int footer)
         {
-            int fill=Tone(pixel(right-dx,footer));
-            if (fill is <225 or >243 || Tone(pixel(right-dx,footer-20))-fill<6) return null;
+            foreach(int dx in new[]{17,57})
+            {
+                int fill=Tone(pixel(right-dx,footer));
+                if (fill is <225 or >243 || Tone(pixel(right-dx,footer-20))-fill<6) return false;
+            }
+            int label=0;
+            for(int y=footer-8;y<=footer+8;y++)
+            for(int x=right-51;x<right-22;x++)
+            {
+                int t=Tone(pixel(x,y));
+                if (t<140 || t>244) return false;
+                if (t<220) label++;
+            }
+            return label is >=28 and <=260;
         }
-        int label=0;
-        for(int y=footer-8;y<=footer+8;y++)
-        for(int x=right-51;x<right-22;x++)
-        {
-            int t=Tone(pixel(x,y));
-            if (t<140 || t>244) return null;
-            if (t<220) label++;
-        }
-        if (label is <28 or >260) return null;
+        bool button=false;
+        // Native clients place the same disabled control a few pixels higher
+        // in the taller composer. Keep the same grayscale/ink proof, measured
+        // from the visible bottom edge, not from absolute screen coordinates.
+        for(int rise=22;rise<=28 && !button;rise++) button=DisabledButton(bottom-rise);
+        if (!button) return null;
 
         // It may draw a muted placeholder or nothing at all. Require a
         // completely blank canvas outside precisely the placeholder band
