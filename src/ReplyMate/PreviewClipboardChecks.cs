@@ -100,7 +100,7 @@ internal static class PreviewClipboardChecks
             if (!sameOwner) Owner = 47;
             Sequence++;
         }
-        internal string? Run(string sample = Sample,DraftClipboardPermit? permit=null,bool reacquiredCaret=false)
+        internal string? Run(string sample = Sample,DraftClipboardPermit? permit=null,bool reacquiredCaret=false,bool freshTextEditor=false,Action<string>? diagnostic=null)
         {
             string? issue = PreviewClipboard.Paste(sample, this,
                 () => { OnSafetyCheck?.Invoke(); return InFocus; }, () => VisibleCaret(), () => Stop,
@@ -115,7 +115,7 @@ internal static class PreviewClipboardChecks
                     OnPaste?.Invoke();
                 },
                 ms => { Check(!Locked); Time += ms; OnWait?.Invoke(); return Task.CompletedTask; },
-                () => Time,permit,reacquiredCaret:reacquiredCaret).GetAwaiter().GetResult();
+                () => Time,permit,diagnostic,reacquiredCaret,freshTextEditor).GetAwaiter().GetResult();
             Check(!Locked && !PreviewClipboard.Active(Window));
             return issue;
         }
@@ -250,8 +250,91 @@ internal static class PreviewClipboardChecks
             !result.Contains("未填入") && !result.Contains("再试"));
     }
 
+    static DraftClipboardPermit Personal(Fake f)
+    {
+        var key=Guid.NewGuid();
+        return DraftClipboardPermit.CapturePersonalReplacement(f,true,false,()=>key)!;
+    }
+
+    internal static void FreshTextBlink(string text)
+    {
+        var f=new Fake(false);
+        f.Values.Clear(); f.Values[15]=[1,2];
+        var permit=Personal(f);
+        // Two synthetic screen sample costs, one ordinary 530ms dark phase.
+        // Staged by 330ms. The original policy exited at 870ms, just before
+        // the next visible caret, after consuming the replacement permit.
+        f.OnSafetyCheck=()=>f.Time+=45;
+        f.VisibleCaret=()=>{f.Time+=75; return f.Time<360 || f.Time>=890;};
+        var issue=f.Run(text,permit,freshTextEditor:WeChatDraftQa.FreshTextEditor(false,true,7));
+        if(issue!=null) throw new InvalidOperationException(DraftClipboardPermit.Notice(issue+"，未填入、未发送。",issue,permit)+
+            $" t={f.Time}ms; Pasted={f.Pasted}; Discarded={permit.Discarded}");
+        Check(permit.Discarded && f.Pasted==1 && f.Clears==2 && !f.Locked && f.Values.Count==0);
+    }
+
     internal static void Run(Action<string,Action> test)
     {
+        test("微信切聊：首条文字在换包后正常闪烁，仍应仅填一次",()=>FreshTextBlink("测试文字第一行\n第二行"));
+        test("微信切聊：换包后仍须原会话、原包和实时光标，不放宽换包前时限",()=>{
+            Check(!WeChatDraftQa.FreshTextEditor(true,true,7) && !WeChatDraftQa.FreshTextEditor(false,false,7) &&
+                !WeChatDraftQa.FreshTextEditor(false,true,0));
+            foreach (var source in new[]{"opaque","ownerless","ordinary","empty"})
+            foreach (var scene in new[]{"fast","blink","changed","interrupted","copied","noCaret","expired","beforeSwap","finalSwitch"})
+            {
+                var f=new Fake(false);
+                if(source!="ordinary") f.Values.Clear();
+                if(source is "opaque" or "ownerless") f.Values[15]=[1,2];
+                if(source=="ownerless") f.Owner=0;
+                var permit=Personal(f);
+                var old=f.Snapshot();
+                bool stagingFailed=scene=="beforeSwap";
+                f.VisibleCaret=()=>{
+                    if(f.Clears==0) { if(stagingFailed && f.Locked) f.Time=851; return true; }
+                    if(scene=="fast") return true;
+                    if(scene=="noCaret" || f.Time<1000) return false;
+                    if(scene=="finalSwitch") f.InFocus=false;
+                    return true;
+                };
+                f.AfterClose=()=>{if(f.Clears==1 && scene!="fast")f.Time=785;};
+                f.OnWait=()=>{
+                    if(f.Pasted!=0 || f.Clears!=1 || f.Time<850)return;
+                    if(scene=="changed") f.InFocus=false;
+                    if(scene=="interrupted") f.Stop=true;
+                    if(scene=="copied") f.ExternalCopy(true);
+                    if(scene=="expired") f.Time=1601;
+                };
+                var events=new List<string>();
+                var issue=f.Run("合成文字\n下一行",permit,freshTextEditor:true,diagnostic:events.Add);
+                if(scene=="expired") Check(events.Contains("ClipBudgetExceeded"));
+                if(scene is "changed" or "finalSwitch") Check(events.Contains("ClipSessionLost"));
+                if(scene=="noCaret") Check(events.Contains("ClipStagedCaretMissing"));
+                var ok=scene is "fast" or "blink";
+                Check((issue==null)==ok && f.Pasted==(ok ? 1:0) && !f.Locked);
+                if(scene=="fast") Check(f.Time==450); // Only the existing post-paste settle, no new pre-delay.
+                if(scene=="expired") Check(issue=="核对当前输入框超时");
+                if(scene=="noCaret") Check(issue=="未能确认当前输入框光标");
+                if(stagingFailed) Check(f.Clears==0 && !permit.Discarded && f.Same(old));
+                else if(scene=="copied") Check(f.Clears==1 && f.Values[13].SequenceEqual(U("new")));
+                else Check(f.Clears==2 && (permit.Discarded ? f.Values.Count==0 : f.Same(old)));
+            }
+        });
+        test("微信切聊：暂存期间快速重复操作被挡，第一条结束后新手势立即可用",()=>{
+            var f=new Fake(false);
+            var original=f.Snapshot();
+            var nested=new Fake(false);
+            bool attempted=false;
+            f.AfterClose=()=>{if(f.Clears==1)f.Time=780;};
+            f.VisibleCaret=()=>f.Clears==0 || f.Time>=960;
+            f.OnWait=()=>{
+                if(attempted || f.Pasted!=0)return;
+                attempted=true;
+                var blocked=PreviewClipboard.Paste("另一条\n文字",nested,()=>true,()=>true,()=>false,()=>nested.Pasted++,
+                    _=>Task.CompletedTask,()=>f.Time,freshTextEditor:true).GetAwaiter().GetResult();
+                Check(blocked!=null && nested.Pasted==0 && nested.Clears==0 && PreviewClipboard.Active(f.Window));
+            };
+            Check(f.Run("第一行\n文字",freshTextEditor:true)==null && attempted && f.Pasted==1 && f.Same(original));
+            Check(nested.Run("另一条\n文字",freshTextEditor:true)==null && nested.Pasted==1);
+        });
         test("个人微信：填入和发送只在明确授权时弃用旧剪贴板，拒绝旧许可、撤销或复制变化",()=>{
             foreach(var mode in new[]{"off","ordinary","expired","changed","image","text","restorable","qa","other-app","focus"})
             {

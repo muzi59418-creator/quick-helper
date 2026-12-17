@@ -349,15 +349,15 @@ internal sealed partial class PreviewClipboard : IDisposable
 
     internal static async Task<string?> Paste(string text, IDraftClipboard bus, Func<bool> safe, Func<bool> caret,
         Func<bool> interrupted, Action paste, Func<int,Task> delay, Func<long> clock, DraftClipboardPermit? permit=null,
-        Action<string>? diagnostic=null,bool reacquiredCaret=false) =>
+        Action<string>? diagnostic=null,bool reacquiredCaret=false,bool freshTextEditor=false) =>
         await PasteCore(lease=>lease.PrepareText(text),bus,safe,caret,interrupted,paste,delay,clock,permit:permit,
-            recheckRestorableTextBlink:true,diagnostic:diagnostic,reacquiredCaret:reacquiredCaret);
+            recheckRestorableTextBlink:true,diagnostic:diagnostic,reacquiredCaret:reacquiredCaret,freshTextEditor:freshTextEditor);
 
     static async Task<string?> PasteCore(Func<PreviewClipboard,bool> prepare, IDraftClipboard bus, Func<bool> safe, Func<bool> caret,
         Func<bool> interrupted, Action paste, Func<int,Task> delay, Func<long> clock, bool recheckBlinkWhileStaged=false,
         DraftClipboardPermit? permit=null, uint? expectedSequence=null,Action<uint>? rememberRestored=null,
         bool recheckRestorableTextBlink=false,Action<string>? diagnostic=null,
-        Func<bool>? beforeDispatch=null,Action? accepted=null,bool reacquiredCaret=false)
+        Func<bool>? beforeDispatch=null,Action? accepted=null,bool reacquiredCaret=false,bool freshTextEditor=false)
     {
         nint window = bus.Window;
         if (window == 0 || Interlocked.CompareExchange(ref active, window, 0) != 0) return Busy;
@@ -385,6 +385,7 @@ internal sealed partial class PreviewClipboard : IDisposable
 #if DRAFT_QA_TRACE
             bool? lastSample=null;
 #endif
+            string dispatchDenial=Cancel;
             bool Current()
             {
                 if (interrupted()) { DraftTrace.Mark(DraftEvent.ClipboardInterrupted); diagnostic?.Invoke("ClipInputHeldBefore"); return false; }
@@ -394,6 +395,7 @@ internal sealed partial class PreviewClipboard : IDisposable
                 if (elapsed>=0 && elapsed<=budget) return true;
                 DraftTrace.Mark(DraftEvent.ClipboardBudgetExceeded);
                 diagnostic?.Invoke("ClipBudgetExceeded");
+                if (freshTextEditor) dispatchDenial="核对当前输入框超时";
                 return false;
             }
             bool SampleCaret()
@@ -486,6 +488,15 @@ internal sealed partial class PreviewClipboard : IDisposable
             DraftTrace.Mark(issue==null ? DraftEvent.ClipboardStaged : issue==Unsupported ? DraftEvent.ClipboardUnsupported : DraftEvent.ClipboardStageDenied);
             if (issue == null)
             {
+                // After publication, the original permission is consumed and
+                // the packet/sequence is pinned. A first text gesture can hit
+                // a normal dark blink after the sidebar returns focus. Give it
+                // the same bounded, total observation time as a returned arrow.
+                // Never extend the pre-swap or opaque pulse deadline, re-stage,
+                // grant focus, sleep on a good sample, or retry a paste.
+                if (freshTextEditor && recheckRestorableTextBlink &&
+                    (permit?.Discarded!=true || permit.PersonalReplacement))
+                    budget=1600;
                 bool visible=false;
                 if (awaitCaret)
                 {
@@ -496,7 +507,13 @@ internal sealed partial class PreviewClipboard : IDisposable
                     for(int i=0;i<14 && Current() && SamePacket();i++)
                     {
                         if(caret()){visible=true;break;}
-                        if(i==13) { DraftTrace.Mark(DraftEvent.ClipboardCaretMissing); diagnostic?.Invoke("ClipStagedCaretMissing"); break; }
+                        if(i==13)
+                        {
+                            DraftTrace.Mark(DraftEvent.ClipboardCaretMissing);
+                            diagnostic?.Invoke("ClipStagedCaretMissing");
+                            if (freshTextEditor) dispatchDenial="未能确认当前输入框光标";
+                            break;
+                        }
                         await delay(45);
                     }
                 }
@@ -511,7 +528,7 @@ internal sealed partial class PreviewClipboard : IDisposable
                 if (ready && beforeDispatch!=null)
                     ready=beforeDispatch() && Current();
                 if (!ready || !SamePacket())
-                { DraftTrace.Mark(DraftEvent.ClipboardDispatchDenied); issue = Cancel; }
+                { DraftTrace.Mark(DraftEvent.ClipboardDispatchDenied); issue = dispatchDenial; }
                 else
                 {
                     DraftTrace.Mark(DraftEvent.ClipboardDispatch);

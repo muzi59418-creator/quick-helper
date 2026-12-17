@@ -415,6 +415,7 @@ public static class SelfTests
         Test("图文布局：沿用旧版段落，保存与备份内联意图，微信填入保持对应边界", () => EditorRevisionChecks.ImageParagraphs(root));
         Test("八款插画主题同步到设置、编辑、分类与导入窗口", () => EditorRevisionChecks.DialogThemes(root));
         Test("搜索浮层保留原列表、前十条、编号、图文、显示全部、关闭与底部入口", () => SidebarChecks.SearchSheet(root));
+        Test("聊天首条：主列表和搜索浮层命中实际文字行，重复第二击不重放",()=>SidebarChecks.FirstTextRows(root));
         Test("搜索覆盖当前分组所有一级和折叠二级，隔离其他组与回收站，保留历史", () => SidebarChecks.GroupSearch(root));
         Test("八款插画主题的删除弹窗与默认取消保护", () => SidebarChecks.PromptThemes(root));
         Test("八款插画主题默认值、五个旧值迁移及手动选择重开持久化", () => ThemeChecks.PreferencesRoundTrip(root));

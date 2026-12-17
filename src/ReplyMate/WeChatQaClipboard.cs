@@ -16,7 +16,7 @@ internal static class WeChatQaClipboard
 
     internal static Task<string?> PastePreviewText(string text, nint sidebar,
         Func<bool> stillSafe, Func<bool> hasCaret, Action usedDirectInput, Action? accepted=null, Action? abandon=null,
-        DraftClipboardPermit? permit=null,Action<string>? diagnostic=null,bool reacquiredCaret=false,bool arrow=false)
+        DraftClipboardPermit? permit=null,Action<string>? diagnostic=null,bool reacquiredCaret=false,bool arrow=false,bool freshTextEditor=false)
     {
         if (!WeChatQaSamples.CanUsePreviewText(text)) return Task.FromResult<string?>("话术文字格式不支持自动填入");
         if (!NeedsPreviewPacket(text,arrow))
@@ -24,7 +24,7 @@ internal static class WeChatQaClipboard
         // Never type separators as keys. Esc, Enter or held modifiers cancel before dispatch.
         return PreviewClipboard.Paste(text, new WinDraftClipboard(sidebar), stillSafe, hasCaret,
             () => ModifierHeld() || DesktopLink.KeyDown(0x1b) || DesktopLink.KeyDown(0x0d),
-            () => { DesktopLink.PasteQaText(); accepted?.Invoke(); }, Task.Delay, () => Environment.TickCount64,permit,diagnostic,reacquiredCaret);
+            () => { DesktopLink.PasteQaText(); accepted?.Invoke(); }, Task.Delay, () => Environment.TickCount64,permit,diagnostic,reacquiredCaret,freshTextEditor);
     }
 
     static async Task<string?> TypeWithoutClipboard(string text, Func<bool> safe, Func<bool> caret, Action direct, Action? accepted)

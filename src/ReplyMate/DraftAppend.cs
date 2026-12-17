@@ -613,6 +613,12 @@ internal sealed partial class WeChatDraftQa
 
     public Task<bool> TryDoubleClick(string text)=>TryTextFromRow(text);
 
+    // Both search and the main list enter here after returning to WeChat.
+    // This is timing eligibility only. TryFillCore still has to verify the
+    // original native owner, visible header and live caret for this action.
+    internal static bool FreshTextEditor(bool continuing,bool verified,nint editor) =>
+        !continuing && verified && editor!=0;
+
     async Task<bool> TryTextFromRow(string text,NativeArrowWork? arrow=null)
     {
         LastClipboardPermit=null;
@@ -664,7 +670,8 @@ internal sealed partial class WeChatDraftQa
                 return WeChatQaClipboard.PastePreviewText(draftText,sidebar,
                     ()=>safe() && (sent || prior==null || AppendCurrent(prior)),visible,
                     ()=>UsedDirectInput=true,Accepted,()=>next?.Revoke(),permit,
-                    arrow==null ? null : arrow.PacketBlock,reacquiredCaret:arrow?.ReacquiredComposer==true,arrow:arrow!=null);
+                    arrow==null ? null : arrow.PacketBlock,reacquiredCaret:arrow?.ReacquiredComposer==true,arrow:arrow!=null,
+                    freshTextEditor:FreshTextEditor(prior!=null,foregroundCaretOnly,foregroundEvidenceEditor));
             },true,prior,Seed,arrow);
             return success;
         }

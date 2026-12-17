@@ -52,6 +52,36 @@ internal static class SidebarChecks
         finally { window.Close(); Application.Current.ShutdownMode = shutdown; }
     }
 
+    // Use the rendered templates and the actual hit/gesture policy, but
+    // never bind to a running IM, the system clipboard or a real chat.
+    internal static void FirstTextRows(string root) => WithWindow(Path.Combine(root,"first-text-rows"),(w,store) =>
+    {
+        store.Change(d=>d.Entries = new() {
+            new() {Title="甲",CategoryId=d.Categories[0].Id,Parts=new(){new(){Text="测试文字甲\n第二行"}}},
+            new() {Title="乙",CategoryId=d.Categories[0].Id,Parts=new(){new(){Text="测试文字乙\n第二行"}}}
+        });
+        w.ShowSavedEntry(store.Data.Entries[0].Id);
+        var gesture=new WeChatQaGesture();
+        foreach (var search in new[]{false,true})
+        {
+            w.SearchBox.Text=search ? "测试文字乙" : "";
+            Render(w.RootLayout,Path.Combine(root,search ? "first-search.png":"first-main.png"),340,600);
+            var list=search ? w.SearchResultsList : w.EntryList;
+            var entry=store.Data.Entries[search ? 1 : 0];
+            Require(ReferenceEquals(list,w.ActiveEntryList),"未使用当前列表。");
+            var row=(ListBoxItem)list.ItemContainerGenerator.ContainerFromItem(entry);
+            var fill=Walk(row).OfType<Border>().Single(b=>b.Name=="EntryFillZone");
+            var hit=MainWindow.RoutedRow(list,fill)?.Content as Entry;
+            Require(ReferenceEquals(hit,entry) && MainWindow.IsEntryFillZone(fill) &&
+                !MainWindow.IsQuickSendArrow(fill),"未识别实际双击行。");
+            var text=WeChatQaSamples.PreviewDraft("fill",hit);
+            Require(text==entry.PlainText && WeChatQaClipboard.NeedsPreviewPacket(text!,false) &&
+                !gesture.Observe(entry.Id,1) && gesture.Observe(entry.Id,2) && !gesture.Observe(entry.Id,2),
+                "双击应仅接受一次已选行的文字。");
+            PreviewClipboardChecks.FreshTextBlink(text!);
+        }
+    });
+
     internal static void SearchSheet(string root) => WithWindow(Path.Combine(root,"search-sheet"),(w,store) =>
     {
         string[] names = { "签到体验", "咨询", "案例合集", "套餐海报", "解决方案", "精选案例", "邀请函", "创建流程",
