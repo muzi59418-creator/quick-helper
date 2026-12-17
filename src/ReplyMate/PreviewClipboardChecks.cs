@@ -39,7 +39,7 @@ internal static class PreviewClipboardChecks
         internal bool Locked, Fault, Stop, InFocus = true;
         internal Func<bool> VisibleCaret = () => true;
         internal Action? BeforeOpen, OnRead, AfterClose, OnWait, OnPaste, OnFormats, OnSafetyCheck;
-        internal Func<uint,bool>? Reject;
+        internal Func<uint,bool>? Reject, RejectRead;
         internal int BusyUntil;
         internal Fake(bool rich = true)
         {
@@ -72,13 +72,14 @@ internal static class PreviewClipboardChecks
             AfterClose?.Invoke();
             return true;
         }
-        public uint[] Formats() { Check(Locked); OnFormats?.Invoke(); return Values.Keys.ToArray(); }
+        public uint[]? Formats(int maximum=IDraftClipboard.NormalFormatLimit)
+        { Check(Locked); OnFormats?.Invoke(); return Values.Count<=maximum ? Values.Keys.ToArray() : null; }
         public byte[]? Read(uint id, int limit)
         {
             Check(Locked);
             Reads++;
             OnRead?.Invoke();
-            return !Fault && Values.TryGetValue(id, out var data) && data.Length <= limit ? data.ToArray() : null;
+            return !Fault && RejectRead?.Invoke(id)!=true && Values.TryGetValue(id, out var data) && data.Length <= limit ? data.ToArray() : null;
         }
         public bool Empty() { Check(Locked); Values.Clear(); ++Clears; ++Sequence; Owner = OwnerAfterClear ?? Window; return true; }
         [DllImport("kernel32.dll")] static extern nint GlobalFree(nint h);
@@ -86,7 +87,9 @@ internal static class PreviewClipboardChecks
         {
             Check(Locked && block != 0);
             if (Reject?.Invoke(id) == true) return false;
-            Values.Add(id, DraftBlock.Copy(block, (id is 8 or 17 ? 32 : 4) * 1024 * 1024)!);
+            var bytes=DraftBlock.Copy(block,32 * 1024 * 1024);
+            Check(bytes!=null);
+            Values.Add(id,bytes!);
             Check(GlobalFree(block) == 0);
             Sequence++;
             return true;
@@ -274,6 +277,52 @@ internal static class PreviewClipboardChecks
 
     internal static void Run(Action<string,Action> test)
     {
+        foreach (var kind in new[]{"text","picture","mixed"})
+        test("个人微信资料("+kind+")：无法备份时按本机授权兼容，无授权/换包/无光标不替换",()=>{
+            foreach (var source in new[]{"too-many","ownerless-many","large-format","read-error","normal","outside-cap"})
+            foreach (var mode in new[]{"approved","off","generic","revoked","changed","focus","after-swap-copy"})
+            {
+                var f=new Fake(false);
+                if(source is "too-many" or "ownerless-many" or "outside-cap")
+                {
+                    // Unfamiliar registered IDs: never read older contents
+                    // solely because its format list is enumerable.
+                    for(uint key=0xc810;key<0xc810+(source=="outside-cap" ? 65 : 19);key++) f.Values[key]=[4,5];
+                    f.OnRead=()=>Check(f.Clears>0);
+                }
+                if(source=="ownerless-many")f.Owner=0;
+                if(source=="large-format") f.Values[1]=new byte[4*1024*1024+10];
+                if(source=="read-error") f.RejectRead=id=>f.Clears==0 && id==1;
+                var backup=f.Snapshot();
+                Guid? token=mode=="off" ? null : Guid.NewGuid();
+                var permit=mode=="generic" ? f.Permit() :
+                    DraftClipboardPermit.CapturePersonalReplacement(f,true,false,()=>token);
+                if(mode=="revoked") token=null;
+                if(mode=="changed") f.Sequence++;
+                if(mode=="focus")
+                {
+                    // Actual replacement still needs the last live caret under
+                    // the original owner/sequence, not a read-only stage proof.
+                    f.VisibleCaret=()=>!f.Locked;
+                }
+                if(mode=="after-swap-copy") f.AfterClose=()=>{if(f.Clears==1 && f.Opens>=2)f.ExternalCopy(true);};
+                WechatMixedDraft.Part[] plan=kind=="mixed" ? [new(Sample,null),new(null,[1,2,3])] : [new(null,[1,2,3])];
+                var issue=kind=="text" ? f.Run(Sample,permit,freshTextEditor:true) :
+                    WechatMixedDraft.FillClipboard(plan,f,()=>f.InFocus,f.VisibleCaret,()=>true,()=>f.Stop,
+                        ()=>f.Pasted++,ms=>{Check(!f.Locked);f.Time+=ms;return Task.CompletedTask;},
+                        ()=>f.Time,permit).GetAwaiter().GetResult();
+                bool convertible=source=="normal" || (kind!="text" && source=="large-format");
+                bool beyond=source=="outside-cap";
+                bool opt=mode=="approved";
+                bool pasted=!beyond && (convertible ? mode is "approved" or "off" or "generic" or "focus" : opt);
+                bool copied=mode=="after-swap-copy" && !beyond;
+                bool clipboardOk=copied ? f.Clears==1 && f.Values.TryGetValue(13,out var copy) && copy.SequenceEqual(U("new")) :
+                    pasted && !convertible ? permit?.Discarded==true && f.Values.Count==0 :
+                        f.Same(backup) && permit?.Discarded!=true;
+                if((issue==null)!=pasted || f.Pasted!=(pasted ? (kind=="mixed" ? 2 : 1):0) || f.Locked || !clipboardOk)
+                    throw new InvalidOperationException($"{kind}/{source}/{mode}: {issue ?? "success"}; pasted={f.Pasted}, clears={f.Clears}, discarded={permit?.Discarded}");
+            }
+        });
         foreach (var kind in new[]{"text","picture","mixed"})
         test("微信重开后首击("+kind+")：相同首个目标可跨锁内光标闪烁，旧目标不能复用",()=>{
             foreach (var scene in new[]{"blink","replaced","hidden-and-returned","external-copy","opaque"})

@@ -818,7 +818,7 @@ public sealed class SettingsDialog : AppDialog
             Field(common,"微信左箭头发送快捷键",arrowShortcut);
             common.Children.Add(Ui.Label("和微信「设置 → 快捷键 → 发送消息」选成一样。双击只按上方所选方式操作；单击左箭头会填写并发送整个当前微信输入框，包括已有草稿和附件。"));
             common.Children.Add(arrowReplace);
-            common.Children.Add(Ui.Label("默认关闭。开启后，双击填入或点左箭头发送时，可能永久丢失其他程序复制的内容。双击仍只填入，不发送。"));
+            common.Children.Add(Ui.Label("仅当前 Windows 用户和此安装生效。开启后优先完整恢复旧剪贴板；无法备份时，可直接操作话术，不必先复制文字，旧内容可能永久丢失。双击仍只填入，不发送。"));
             common.Children.Add(arrowCopy);
             common.Children.Add(Ui.Label("默认保护原剪贴板。此项只允许丢弃当前微信复制的特定内容，不影响双击的独立设置。"));
         }

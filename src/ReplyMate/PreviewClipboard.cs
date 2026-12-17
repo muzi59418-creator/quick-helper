@@ -111,6 +111,7 @@ internal sealed partial class PreviewClipboard : IDisposable
                 block.Dispose();
                 CryptographicOperations.ZeroMemory(bytes);
             }
+            parts.Clear();
         }
     }
 
@@ -232,8 +233,10 @@ internal sealed partial class PreviewClipboard : IDisposable
             if (bus.Owner != owner || bus.Sequence != before) return Changed;
             // Reject the whole packet before requesting data from private,
             // file, opaque object or unrecognized clipboard providers.
-            var formats = bus.Formats();
-            if (formats == null || formats.Length > 16) return Unsupported;
+            bool personal=permit?.PersonalReplacement==true;
+            int metadataLimit=personal ? IDraftClipboard.PersonalFormatLimit : IDraftClipboard.NormalFormatLimit;
+            var formats = bus.Formats(metadataLimit);
+            if (formats == null || formats.Length>metadataLimit) return Unsupported;
             bool textDraft=!allowed.Contains(2u);
             bool hasDib=formats.Contains(8u) || formats.Contains(17u);
             uint pngFormat=0;
@@ -241,42 +244,54 @@ internal sealed partial class PreviewClipboard : IDisposable
             bool ownerlessReplacement=ownerless && permit?.OwnerlessReplacement==true;
             if (ownerlessReplacement && !permit!.Allows(bus,formats)) return Cancel;
             if (textDraft && ownerless && !ownerlessReplacement) return Unsupported;
-            bool cannotSnapshot=ownerlessReplacement || textDraft && hasDib && !PermitStandaloneDib(formats,out pngFormat) ||
+            bool cannotSnapshot=ownerlessReplacement || formats.Length>IDraftClipboard.NormalFormatLimit ||
+                textDraft && hasDib && !PermitStandaloneDib(formats,out pngFormat) ||
                 formats.Length!=0 && !formats.Contains(Unicode) && !hasDib;
-            if (cannotSnapshot && permit?.PersonalReplacement!=true) return Unsupported;
+            if (cannotSnapshot && !personal) return Unsupported;
             bool opaque=cannotSnapshot || formats.Any(id=>!allowed.Contains(id));
             if (opaque && permit?.Allows(bus,formats)!=true) return Unsupported;
-            int left = allowed.Contains(2u) ? 32 * 1024 * 1024 : MaxBytes;
-            // A recoverable clipboard always gets the normal all-format
-            // snapshot and restore. Never cherry-pick bytes from a private one.
-            foreach (var id in opaque ? Array.Empty<uint>() : formats)
+            bool Snapshot()
             {
-                if(id==2)
+                int left = allowed.Contains(2u) ? 32 * 1024 * 1024 : MaxBytes;
+                foreach (var id in formats)
                 {
-                    if(bus is not WinDraftClipboard || !original.PrepareBitmap()) return Unsupported;
-                    continue;
+                    if(id==2)
+                    {
+                        if(bus is not WinDraftClipboard || !original.PrepareBitmap()) return false;
+                        continue;
+                    }
+                    var bytes = bus.Read(id, left);
+                    if (bytes==null) return false;
+                    if (bytes.Length==0 || bytes.Length>left || pngFormat!=0 && !RasterHeader(id,pngFormat,bytes))
+                    {
+                        CryptographicOperations.ZeroMemory(bytes);
+                        return false;
+                    }
+                    if (!original.Prepare(id,bytes)) return false;
+                    left -= bytes.Length;
                 }
-                var bytes = bus.Read(id, left);
-                if (bytes==null) return Unsupported;
-                if (bytes.Length==0 || bytes.Length>left || pngFormat!=0 && !RasterHeader(id,pngFormat,bytes))
-                {
-                    CryptographicOperations.ZeroMemory(bytes);
-                    return Unsupported;
-                }
-                if (!original.Prepare(id,bytes)) return Unsupported;
-                left -= bytes.Length;
+                return true;
             }
-            // GetClipboardData can trigger delayed rendering. Never refresh
-            // the original authorization, even if the new data looks similar.
-            if (bus.Formats() is not { } current || !current.SequenceEqual(formats) ||
+            // Prefer lossless restoration. If a known format turns out too
+            // large/unavailable, the same explicit personal permission can
+            // replace that exact packet, never a newer one and never a partly
+            // reconstructed old clipboard. Unknown formats are not read.
+            if (!opaque && !Snapshot())
+            {
+                original.Dispose();
+                if (bus.Owner!=owner || bus.Sequence!=before) return Changed;
+                if (!personal || permit?.Allows(bus,formats)!=true) return Unsupported;
+                DraftTrace.Mark(DraftEvent.ClipboardPersonalSnapshotFallback);
+                opaque = true;
+            }
+            // Delayed rendering can itself advance the sequence. Still
+            // require the original contents/policy and a fresh input proof.
+            if (bus.Formats(metadataLimit) is not { } current || !current.SequenceEqual(formats) ||
                 !ready() || bus.Owner != owner || bus.Sequence != before) return Cancel;
+            // Restorable paths can observe the next blink outside the lock.
+            // Irreversible personal replacement requires a live caret first.
+            if (opaque && personal && personalDiscardReady?.Invoke()!=true) return Cancel;
             if (opaque && permit?.Allows(bus,formats)!=true) return Cancel;
-            // Turning on compatibility does not make fully restorable data
-            // irreversible. A normal blink while copying its snapshot can
-            // still be rechecked outside the lock before any paste dispatch.
-            // Actual personal discard still requires a live caret before swap.
-            if (opaque && permit?.PersonalReplacement==true &&
-                (personalDiscardReady?.Invoke()!=true || !permit.Allows(bus,formats))) return Cancel;
             // No file or test clipboard can grant itself this permission. If
             // the measured pulse is not ready, release the lock and let the
             // original attempt wait without touching the old payload.
@@ -293,7 +308,7 @@ internal sealed partial class PreviewClipboard : IDisposable
                  !permit.Allows(bus,finalFormats) || irreversibleDeadline?.Invoke()!=true))
             { DraftTrace.Mark(DraftEvent.ClipboardScopedRecheckDenied); return Cancel; }
             if (ownerlessReplacement &&
-                (bus.Formats() is not { } lastFormats || !lastFormats.SequenceEqual(formats) ||
+                (bus.Formats(metadataLimit) is not { } lastFormats || !lastFormats.SequenceEqual(formats) ||
                  !permit!.Allows(bus,lastFormats))) return Cancel;
             if (bus.Owner != owner || bus.Sequence != before) return Cancel;
             if (!bus.Empty()) return Busy;

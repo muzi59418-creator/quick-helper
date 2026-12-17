@@ -94,7 +94,8 @@ internal sealed class DraftClipboardPermit
         var before=bus.Sequence;
         var source=bus.Owner;
         if (bus.Window==0 || before==0 || currentToken() is not Guid token || token==Guid.Empty ||
-            bus.Sequence!=before || bus.Owner!=source) return null;
+            bus.Sequence!=before || bus.Owner!=source)
+        { DraftTrace.Mark(DraftEvent.ClipboardPersonalPermitMissing); return null; }
         uint[]? formats=null;
         if(source==0)
         {
@@ -105,13 +106,14 @@ internal sealed class DraftClipboardPermit
             bool closed;
             try
             {
-                if (bus.Sequence!=before || bus.Owner!=0 || bus.Formats() is not {} available ||
+                if (bus.Sequence!=before || bus.Owner!=0 || bus.Formats(IDraftClipboard.PersonalFormatLimit) is not {} available ||
                     !BoundedFormats(available)) return null;
                 formats=available.ToArray();
             }
             finally { closed=bus.Close(); }
             if(!closed || currentToken()!=token || bus.Sequence!=before || bus.Owner!=0) return null;
         }
+        DraftTrace.Mark(DraftEvent.ClipboardPersonalPermitCaptured);
         return new(bus.Window,source,before,token,currentToken,sourceFormats:formats)
             { PersonalReplacement=true };
     }
@@ -162,11 +164,11 @@ internal sealed class DraftClipboardPermit
         string.Equals(name,"text/plain;charset=utf-8",StringComparison.OrdinalIgnoreCase) ||
         string.Equals(name,"text/plain;charset=utf-16",StringComparison.OrdinalIgnoreCase);
 
-    // A registered ID gives no data-type guarantee. Accept only explicit
-    // plain-text transport names (not prefixes), alongside native Unicode.
-    // Unverified WeChat, HTML/RTF, bitmaps, virtual files and OLE objects are
-    // not eligible for discard. Bytes from unknown providers are never read.
-    static bool BoundedFormats(uint[] formats)=>formats.Length is >0 and <=16 &&
+    // A registered ID gives no data-type guarantee. The lower-level text
+    // opt-in uses only known plain-text aliases. Independently approved
+    // personal replacement may lose opaque content, but pins just its
+    // bounded format metadata; it never reads an unknown provider.
+    static bool BoundedFormats(uint[] formats)=>formats.Length is >0 and <=IDraftClipboard.PersonalFormatLimit &&
         formats.All(f=>f!=0) && formats.Distinct().Count()==formats.Length;
 
     internal bool Allows(IDraftClipboard bus,uint[] formats)
@@ -205,7 +207,9 @@ internal sealed class DraftClipboardPermit
     {
         if (permit?.Discarded==true) return "兼容模式已丢弃旧剪贴板。"+status;
         if (issue==PreviewClipboard.Unsupported)
-            return status+"\n可先保存旧内容，再复制普通文字后重试。";
+            return status+(permit?.PersonalReplacement==true ?
+                "\n本次未能安全接管剪贴板，旧内容未替换，可以直接重试。" :
+                "\n原剪贴板已保留。如需直接使用，请在常用设置确认「允许个人微信话术填入和发送时替换无法备份的剪贴板内容」。只对本 Windows 用户和此安装生效。");
         return status;
     }
 }

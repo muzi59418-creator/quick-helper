@@ -17,7 +17,9 @@ internal interface IDraftClipboard
     int ProcessOf(nint owner);
     bool Open();
     bool Close();
-    uint[]? Formats();
+    const int NormalFormatLimit = 16;
+    const int PersonalFormatLimit = 64;
+    uint[]? Formats(int maximum = NormalFormatLimit);
     byte[]? Read(uint format, int limit);
     bool Empty();
     bool Put(uint format, nint movable); // takes ownership only on success
@@ -51,11 +53,12 @@ internal sealed class WinDraftClipboard(nint window) : IDraftClipboard
     public bool Put(uint format, nint movable) => movable != 0 && SetClipboardData(format, movable) != 0;
     public byte[]? Read(uint format, int limit) => limit > 0 ? DraftBlock.Copy(GetClipboardData(format), limit) : null;
 
-    public uint[]? Formats()
+    public uint[]? Formats(int maximum=IDraftClipboard.NormalFormatLimit)
     {
+        if (maximum is <0 or >IDraftClipboard.PersonalFormatLimit) return null;
         var formats = new List<uint>();
         uint last = 0;
-        while (formats.Count <= 16)
+        while (formats.Count <= maximum)
         {
             last = EnumClipboardFormats(last);
             if (last == 0)

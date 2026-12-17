@@ -32,7 +32,7 @@ internal enum DraftEvent
     AppendRoutedTick, AppendSidebarPulse, AppendPanelLost, AppendRowDown, AppendRowUp,
     AppendAwaitSecond, AppendPairedSecond, AppendUnpairedSecond, AppendPendingExpired,
     ForegroundPairPending, ForegroundPairLost,
-    ClipboardScopedOwnerUnverified, ClipboardScopedShapeUnverified,
+    ClipboardPersonalPermitMissing, ClipboardPersonalPermitCaptured, ClipboardPersonalSnapshotFallback, ClipboardScopedOwnerUnverified, ClipboardScopedShapeUnverified,
     ClipboardScopedDisabled, ClipboardScopedOpenUnavailable, ClipboardScopedCaptured,
     ClipboardScopedWaitingForPulse, ClipboardScopedInactiveSample, ClipboardScopedActiveSample,
     ClipboardScopedPulseTimedOut, ClipboardScopedRecheckDenied, ClipboardScopedSwap,
