@@ -9,7 +9,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>ReplyMate</AssemblyName>
     <ApplicationIcon>Assets/quick-helper.ico</ApplicationIcon>
-    <Version>0.2.6-preview.26</Version>
+    <Version>0.2.6-preview.27</Version>
     <AssemblyTitle>回复小精灵</AssemblyTitle>
     <!-- Legacy update identity: already-installed clients verify this exact PE ProductName. -->
     <Product>快捷小助手</Product>

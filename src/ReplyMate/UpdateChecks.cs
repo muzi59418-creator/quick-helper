@@ -93,6 +93,27 @@ internal static class UpdateChecks
         Refuse(() => shortBody.DownloadAsync(local, release, Stream.Null,default).GetAwaiter().GetResult());
     }
 
+    internal static void Edition(string root)
+    {
+        var test = Path.Combine(root, "edition");
+        var app = Directory.CreateDirectory(Path.Combine(test, "app")).FullName;
+        Require(!AppEdition.Read(app) && !AppEdition.SetupInProgress(app));
+        File.WriteAllBytes(Path.Combine(test,AppEdition.SetupMarker),Array.Empty<byte>());
+        Require(AppEdition.SetupInProgress(app));
+        var variant = Path.Combine(app,AppEdition.WeChatMarker);
+        File.WriteAllBytes(variant,Array.Empty<byte>());
+        Refuse(() => AppEdition.Read(app));
+        File.WriteAllBytes(Path.Combine(app,AppEdition.PortableMarker),Array.Empty<byte>());
+        Require(AppEdition.Read(app));
+        File.WriteAllText(variant,"invalid");
+        Refuse(() => AppEdition.Read(app));
+        var normal = new[] { UpdateHandoff.Flag, Guid.NewGuid().ToString("N"), MainWindow.TrayVersion };
+        var wechat = normal.Append(UpdateHandoff.WeChatProtocol).ToArray();
+        Require(UpdateHandoff.MatchesEdition(normal,false) && !UpdateHandoff.MatchesEdition(normal,true));
+        Require(UpdateHandoff.MatchesEdition(wechat,true) && !UpdateHandoff.MatchesEdition(wechat,false));
+        Require(!UpdateHandoff.MatchesEdition(normal.Append("--unrecognized").ToArray(),true));
+    }
+
     internal static void Package(string root)
     {
         var exe = Environment.ProcessPath!;
@@ -100,7 +121,7 @@ internal static class UpdateChecks
         PortableUpdate.VerifyProduct(exe, expected);
         Refuse(() => PortableUpdate.VerifyProduct(exe, HelperVersion.Parse("999999.1.1")));
         var release = Release("0.3.0-preview.1");
-        foreach (var extra in new[] {"../escape", "PreviewData/library.json", "app/ReplyMate.exe", "app/Helper.dll", "app/.quick-helper-portable-preview" })
+        foreach (var extra in new[] {"../escape", "PreviewData/library.json", "app/ReplyMate.exe", "app/Helper.dll", "app/.quick-helper-portable-preview", "app/.quick-helper-wechat-only" })
         {
             using var file = new MemoryStream();
             using (var zip = new ZipArchive(file,ZipArchiveMode.Create,true))

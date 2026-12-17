@@ -41,10 +41,12 @@ internal sealed class PortableUpdate : IDisposable
         var drive = new DriveInfo(parent.Root.FullName);
         if (drive.DriveType != DriveType.Fixed || drive.DriveFormat != "NTFS")
             throw new InvalidDataException("原位更新需要本机 NTFS 磁盘，当前目录仅可查看版本。");
-        var marker = new FileInfo(Path.Combine(app.Directory.FullName,".quick-helper-portable-preview"));
+        var marker = new FileInfo(Path.Combine(app.Directory.FullName,AppEdition.PortableMarker));
         if (!app.Exists || !marker.Exists || marker.Length != 0 || !File.Exists(store.DataFile) || !Directory.Exists(store.Assets))
             throw new InvalidDataException("缺少便携标记、程序或原资料库，已停止更新。请检查免安装版目录。");
         PlainPath(executable); PlainPath(marker.FullName); PlainPath(store.DataFile); PlainPath(store.Assets);
+        if (AppEdition.SetupInProgress(app.Directory.FullName) || AppEdition.Read(app.Directory.FullName) != AppEdition.WeChatOnly)
+            throw new InvalidDataException("安装正在进行或安装标记已变更，请完成安装并重新打开程序后再更新。");
         return parent.FullName;
     }
 
@@ -92,7 +94,7 @@ internal sealed class PortableUpdate : IDisposable
         var prefix = release.Package + "/";
         // Older Windows ZipFile versions write backslashes. Never use an entry name as a path.
         var allowed = new System.Collections.Generic.Dictionary<string,long>(StringComparer.Ordinal) {
-            [prefix + "app/.quick-helper-portable-preview"] = 0,
+            [prefix + "app/" + AppEdition.PortableMarker] = 0,
             [prefix + "app/ReplyMate.exe"] = 256L * 1024 * 1024,
             [prefix + "Start-Preview.cmd"] = 16384,
             [prefix + "CHANGELOG.md"] = 2 * 1024 * 1024

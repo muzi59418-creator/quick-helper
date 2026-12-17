@@ -104,8 +104,11 @@ internal static class DockInteractionChecks
     internal static void Follow()
     {
         var old=JsonSerializer.Deserialize<Preferences>("{\"AutoAttach\":true,\"DirectSend\":true}")!;
-        Check(DockOptions.Enabled(old,Personal) && DockOptions.Enabled(old,Enterprise) && DockOptions.Enabled(old,Ding)
+        bool multi=!AppEdition.WeChatOnly;
+        Check(DockOptions.Enabled(old,Personal) && DockOptions.Enabled(old,Enterprise)==multi && DockOptions.Enabled(old,Ding)==multi
             && !old.SendToWeChatSelf,"旧设置不能自行赋予外发许可。");
+        Check(WeChatDraftQa.Supported(Personal) && WeChatDraftQa.Supported(Enterprise)==multi &&
+            !WeChatDraftQa.Supported(Ding),"专用版不应接受其他软件作为填入目标。");
         Check(!DockOptions.Enabled(old,Personal with { ProcessName="Other" }),"不应接受同名窗口。");
         Check(!DockOptions.ShouldFollow(false,false,false,false,old) && DockOptions.ShouldFollow(false,true,false,false,old) &&
             !DockOptions.ShouldFollow(true,false,true,false,old) && !DockOptions.ShouldFollow(true,false,false,true,old),
@@ -122,8 +125,8 @@ internal static class DockInteractionChecks
             bool Bit(int n) => (mask & n)!=0;
             old.AutoAttach=Bit(1); old.AttachWeChat=Bit(2); old.AttachWeCom=Bit(4); old.AttachDingTalk=Bit(8);
             Check(DockOptions.Enabled(old,Personal)==(Bit(1)&&Bit(2)) &&
-                DockOptions.Enabled(old,Enterprise)==(Bit(1)&&Bit(4)) &&
-                DockOptions.Enabled(old,Ding)==(Bit(1)&&Bit(8)),"吸附开关交叉影响。");
+                DockOptions.Enabled(old,Enterprise)==(multi&&Bit(1)&&Bit(4)) &&
+                DockOptions.Enabled(old,Ding)==(multi&&Bit(1)&&Bit(8)),"吸附开关交叉影响。");
         }
     }
 
@@ -150,11 +153,20 @@ internal static class DockInteractionChecks
             var opts=Walk<CheckBox>(body).Where(c=>c.Content is string).ToDictionary(c=>(string)c.Content);
             var master=opts["自动跟随聊天软件"];
             master.IsChecked=true;
-            opts["企业微信"].IsChecked=false;
-            store.Change(d=>DockOptions.Save(d.Settings,master,opts["微信"],opts["企业微信"],opts["钉钉"]));
+            if (AppEdition.WeChatOnly)
+            {
+                Check(!opts.ContainsKey("企业微信") && !opts.ContainsKey("钉钉"),"专用版仍展示其他软件选项。");
+                store.Change(d=>DockOptions.Save(d.Settings,master,opts["微信"],new CheckBox{ IsChecked=true },new CheckBox{ IsChecked=true }));
+            }
+            else
+            {
+                opts["企业微信"].IsChecked=false;
+                store.Change(d=>DockOptions.Save(d.Settings,master,opts["微信"],opts["企业微信"],opts["钉钉"]));
+            }
             var saved=new LibraryStore(store.Root).Data.Settings;
             Check(DockOptions.Enabled(saved,Personal) && !DockOptions.Enabled(saved,Enterprise) &&
-                DockOptions.Enabled(saved,Ding),"三软件选择未持久化。");
+                DockOptions.Enabled(saved,Ding)==!AppEdition.WeChatOnly &&
+                saved.AttachDingTalk==!AppEdition.WeChatOnly,"软件选择未持久化。");
             Click(toolbar);
             Check(!store.Data.Settings.AutoAttach && !store.Data.Settings.AttachWeCom &&
                 Equals(toolbar.ToolTip,"开启吸附") && ((ShapePath)toolbar.Content).Data.ToString()==off,

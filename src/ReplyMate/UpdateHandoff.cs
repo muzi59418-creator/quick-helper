@@ -33,6 +33,11 @@ public partial class App
 internal sealed class UpdateHandoff : IDisposable
 {
     internal const string Flag = "--continue-update";
+    // Previous versions accept exactly three arguments. The extra argument keeps
+    // a WeChat-only installation from ever committing a generic-only replacement:
+    // an old build fails the handoff before it opens the library. It is NOT a mode
+    // override: the new process must independently observe the same install marker.
+    internal const string WeChatProtocol = "--require-wechat-only-v1";
     readonly EventWaitHandle ready;
     readonly EventWaitHandle commit;
 
@@ -47,11 +52,14 @@ internal sealed class UpdateHandoff : IDisposable
 
     internal static UpdateHandoff? Open(string[] args, bool portable)
     {
-        if (!portable || args.Length != 3 || args[0] != Flag || !Guid.TryParseExact(args[1],"N",out _) ||
+        if (!portable || !MatchesEdition(args,AppEdition.WeChatOnly) || args[0] != Flag || !Guid.TryParseExact(args[1],"N",out _) ||
             args[2] != MainWindow.TrayVersion) return null;
         try { return new UpdateHandoff(args[1],false); }
         catch (Exception ex) when (ex is WaitHandleCannotBeOpenedException or UnauthorizedAccessException) { return null; }
     }
+
+    internal static bool MatchesEdition(string[] args, bool weChatOnly) =>
+        weChatOnly ? args.Length == 4 && args[3] == WeChatProtocol : args.Length == 3;
 
     internal static async Task LaunchAsync(HelperVersion version)
     {
@@ -62,6 +70,7 @@ internal sealed class UpdateHandoff : IDisposable
             UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path)!,
             ArgumentList = { Flag, nonce, version.ToString() }
         };
+        if (AppEdition.WeChatOnly) info.ArgumentList.Add(WeChatProtocol);
         using var child = Process.Start(info) ?? throw new IOException("新版程序未启动。");
         try
         {

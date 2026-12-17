@@ -166,7 +166,7 @@ public partial class MainWindow
         AddMenu(tools, "完整备份（包含附件）", Backup);
         AddMenu(tools, "从完整备份恢复", Restore);
         AddMenu(tools, "打开资料保存位置", () => Process.Start(new ProcessStartInfo(store.Root) { UseShellExecute = true }));
-        if (enableLocalQaMenu || store.Data.Settings.DirectSend)
+        if (!AppEdition.WeChatOnly && (enableLocalQaMenu || store.Data.Settings.DirectSend))
             AddMenu(tools, "打开本地测试会话", () => {
                 var fixture = new TestChatWindow();
                 fixture.Show();

@@ -21,12 +21,12 @@ internal static class DockOptions
     {
         prefs.AutoAttach=master.IsChecked==true;
         prefs.AttachWeChat=wechat.IsChecked==true;
-        prefs.AttachWeCom=wecom.IsChecked==true;
-        prefs.AttachDingTalk=ding.IsChecked==true;
+        prefs.AttachWeCom=!AppEdition.WeChatOnly && wecom.IsChecked==true;
+        prefs.AttachDingTalk=!AppEdition.WeChatOnly && ding.IsChecked==true;
     }
 
     internal static bool Selected(Preferences prefs, TargetWindow? chat) =>
-        chat != null && chat.AppName == DesktopLink.Label(chat.ProcessName) && chat.AppName switch
+        chat != null && DesktopLink.EditionAllows(chat) && chat.AppName == DesktopLink.Label(chat.ProcessName) && chat.AppName switch
         {
             "微信" => prefs.AttachWeChat,
             "企业微信" => prefs.AttachWeCom,
@@ -77,7 +77,7 @@ public partial class MainWindow
             ApplyDockSettings();
             if (!next) return;
             var prefs=store.Data.Settings;
-            if (!prefs.AttachWeChat && !prefs.AttachWeCom && !prefs.AttachDingTalk)
+            if (!prefs.AttachWeChat && (AppEdition.WeChatOnly || (!prefs.AttachWeCom && !prefs.AttachDingTalk)))
                 OpenSettings("吸附设置");
             else if (IsVisible) FollowForeground(DesktopLink.GetForegroundWindow());
         });

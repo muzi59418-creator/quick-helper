@@ -62,7 +62,8 @@ internal static class SpeechSidebarChecks
         }), "资料工具缺失或错误展示测试入口。");
         Check(Item(Item(menu,"切换分组"),"新增分组").IsEnabled,"切换分组菜单缺少新增。");
         store.Change(d=>d.Settings.DirectSend=true);
-        Check(Item(Item(w.BuildSpeechMenu(),"资料与备份"),"打开本地测试会话").IsEnabled, "启用本地发送测试后不可用。");
+        bool local=Item(w.BuildSpeechMenu(),"资料与备份").Items.OfType<MenuItem>().Any(i=>Equals(i.Header,"打开本地测试会话") && i.IsEnabled);
+        Check(local==!AppEdition.WeChatOnly, "本地测试入口不符合当前版本。");
     });
 
     internal static void GroupNavigation(string root) => WithFixture(Path.Combine(root,"b8-groups"), (w,store) => {

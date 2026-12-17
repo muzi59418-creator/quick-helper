@@ -11,11 +11,25 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        // The installer may have registered a shortcut before committing the first
+        // library. Don't create sample data, log into that library or acquire its lock.
+        try
+        {
+            if (AppEdition.SetupInProgress(AppContext.BaseDirectory))
+                throw new InvalidDataException("话术资料正在安装，请稍后重新打开。");
+            AppEdition.Initialize();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            if (!e.Args.Contains(UpdateHandoff.Flag) && !e.Args.Contains("--self-test"))
+                ThemedPrompt.Notify(null, ex is InvalidDataException ? ex.Message : "无法读取程序安装标记，请检查安装目录。", "暂时无法启动");
+            Shutdown(2); return;
+        }
         if (e.Args.Contains("--self-test")) { Environment.Exit(SelfTests.Run(e.Args)); return; }
-        if (e.Args.Contains("--diagnose-wecom")) { Environment.Exit(WeComFocusDiagnostic.Run(e.Args)); return; }
+        if (e.Args.Contains("--diagnose-wecom")) { Environment.Exit(AppEdition.WeChatOnly ? 2 : WeComFocusDiagnostic.Run(e.Args)); return; }
         var dataArg = Array.IndexOf(e.Args, "--data-dir");
         var root = dataArg >= 0 && e.Args.Length > dataArg + 1 ? Path.GetFullPath(e.Args[dataArg + 1]) : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ReplyMate");
-        bool portablePreview = File.Exists(Path.Combine(AppContext.BaseDirectory, ".quick-helper-portable-preview"));
+        bool portablePreview = AppEdition.WeChatOnly || File.Exists(Path.Combine(AppContext.BaseDirectory, AppEdition.PortableMarker));
         if (portablePreview)
             root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "PreviewData"));
         using var update = UpdateHandoff.Open(e.Args, portablePreview);

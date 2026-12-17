@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace ReplyMate;
@@ -53,6 +54,9 @@ public partial class App
             if (!File.Exists(Path.Combine(FixtureFeed.Root,"app",".quick-helper-portable-preview"))) Environment.Exit(80);
             var child = e.Args.Contains(UpdateHandoff.Flag);
             if (child && FixtureFeed.Case == "rollback") Environment.Exit(42);
+            // A generic build predating this protocol accepts exactly three
+            // arguments. The parent must not commit a child with that behavior.
+            if (child && FixtureFeed.Case == "wechat-legacy" && e.Args.Length != 3) Environment.Exit(2);
             var watchdog = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
             var clock = Stopwatch.StartNew();
             watchdog.Tick += (_,_) => {
@@ -71,7 +75,16 @@ public partial class App
 
 public partial class MainWindow
 {
-    bool clicked, requested;
+    bool clicked, requested, settingsCheck;
+    static System.Collections.Generic.IEnumerable<T> Controls<T>(DependencyObject item) where T:DependencyObject
+    {
+        for (var i=0; i<VisualTreeHelper.GetChildrenCount(item); ++i)
+        {
+            var child=VisualTreeHelper.GetChild(item,i);
+            if (child is T t) yield return t;
+            foreach (var nested in Controls<T>(child)) yield return nested;
+        }
+    }
     string DataProof()
     {
         string asset = store.AssetPath(store.Data.Entries[0].Parts.Last());
@@ -81,11 +94,15 @@ public partial class MainWindow
     internal void Step(bool child)
     {
         var scenario = FixtureFeed.Case;
+        bool wechat = scenario.StartsWith("wechat-",StringComparison.Ordinal);
+        if (wechat!=AppEdition.WeChatOnly || DesktopLink.Supported("WXWork")==wechat ||
+            DesktopLink.Supported("DingTalk")==wechat || !DesktopLink.Supported("Weixin"))
+            throw new Exception("unexpected client policy");
         var manifest = Path.Combine(FixtureFeed.Root,"expected.txt");
         if (child)
         {
             if (!IsEnabled) return;
-            if (scenario != "success" || TrayVersion != "91.0.0-preview.10" || File.ReadAllText(manifest) != DataProof())
+            if (scenario is not ("success" or "wechat-success") || TrayVersion != "91.0.0-preview.10" || File.ReadAllText(manifest) != DataProof())
                 throw new Exception("restart did not preserve content");
             var saved = Directory.GetFiles(Path.Combine(FixtureFeed.Root,"UpdateBackups"),"library.zip",SearchOption.AllDirectories).Single();
             var snapshot = store.InspectBackup(saved);
@@ -100,10 +117,23 @@ public partial class MainWindow
             store.Change(d => { d.Settings.SearchHistory.Add("本机验收"); d.Entries[0].Parts.Add(file); });
             File.WriteAllText(manifest,DataProof());
             clicked = true;
-            trayCommands!.Items.Cast<System.Windows.Forms.ToolStripItem>().Single(i => i.Text == "检查更新").PerformClick();
+            if (wechat) Dispatcher.InvokeAsync(()=>Settings_Click(this,new RoutedEventArgs()));
+            else trayCommands!.Items.Cast<System.Windows.Forms.ToolStripItem>().Single(i => i.Text == "检查更新").PerformClick();
             return;
         }
-        var popup = OwnedWindows.OfType<UpdateDialog>().FirstOrDefault();
+        var settings = OwnedWindows.OfType<SettingsDialog>().FirstOrDefault();
+        if (wechat && !settingsCheck && settings?.IsLoaded==true)
+        {
+            var body=(FrameworkElement)settings.Content;
+            body.UpdateLayout();
+            var button=Controls<Button>(body).Single(x=>Equals(x.Content,"检查更新"));
+            if (!button.IsVisible || !button.IsEnabled || button.ActualWidth<20) throw new Exception("missing update button");
+            if (scenario=="wechat-unsaved") Controls<ComboBox>(body).First().SelectedIndex=0;
+            settingsCheck=true;
+            Dispatcher.InvokeAsync(()=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+            return;
+        }
+        var popup = (settings?.OwnedWindows ?? OwnedWindows).OfType<UpdateDialog>().FirstOrDefault();
         if (popup == null)
         {
             if (scenario == "cancel" && requested && !modal) Finish();
@@ -111,6 +141,7 @@ public partial class MainWindow
         }
         if (popup.CanInstall && !requested)
         {
+            if (scenario=="wechat-unsaved") throw new Exception("unsaved edits could be lost");
             if (FixtureFeed.Downloads != 0) throw new Exception("download started without consent");
             requested = true;
             popup.FixtureClick();
@@ -122,7 +153,7 @@ public partial class MainWindow
             var expected = scenario switch {
                 "older" => "比公开版本更新", "equal" => "已是最新版本", "offline" => "暂时无法连接",
                 "missing-sha" => "缺少可验证", "corrupt" => "SHA-256 校验失败", "wrong-version" => "版本与发布记录不符",
-                "rollback" => "已核对旧版仍可使用", _ => "unexpected"
+                "rollback" or "wechat-legacy" => "已核对旧版仍可使用", "wechat-unsaved" => "未保存的设置", _ => "unexpected"
             };
             if (!popup.Message.Contains(expected)) throw new Exception(popup.Message);
             Finish();

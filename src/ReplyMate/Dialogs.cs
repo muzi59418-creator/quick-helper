@@ -723,7 +723,8 @@ public sealed class CategoryDialog : AppDialog
 }
 public sealed class SettingsDialog : AppDialog
 {
-    public SettingsDialog(LibraryStore store, Action? importText = null, Action? exportText = null, Action? backup = null, Action? restore = null, string initialPage = "常用设置", Action? downloadTemplate = null, bool personalWeChatDrafts = false) : base(store.Data.Settings.Theme)
+    public SettingsDialog(LibraryStore store, Action? importText = null, Action? exportText = null, Action? backup = null, Action? restore = null, string initialPage = "常用设置", Action? downloadTemplate = null, bool personalWeChatDrafts = false,
+        Func<SettingsDialog,bool,bool>? checkForUpdates = null) : base(store.Data.Settings.Theme)
     {
         Title = "设置"; Width = 588; Height = 594; MinWidth = 530; MinHeight = 440;
         WindowStartupLocation = WindowStartupLocation.CenterOwner; WindowStyle = WindowStyle.None;
@@ -797,7 +798,7 @@ public sealed class SettingsDialog : AppDialog
         var click=new ComboBox { ItemsSource=new[]{"仅预览","复制文字","填入聊天框（不发送）"}, SelectedIndex=Array.IndexOf(clickValues,s.DoubleClickAction) };
         Field(common,"双击话术时",click);
         var send=new CheckBox { Content="开启直接发送（仅限已验收的本地测试会话）", IsChecked=s.DirectSend, Margin=new Thickness(4,14,4,4) };
-        common.Children.Add(send);
+        if (!AppEdition.WeChatOnly) common.Children.Add(send);
         bool verifiedWeChatAvailable=FileHelperGuard.VerifiedWindowsEndpoint!=null;
         var weChatSend=new CheckBox { Content="允许左箭头直接发送纯文字到已核对的当前微信会话",
             IsChecked=verifiedWeChatAvailable && s.AllowVerifiedWeChatDirectSend, Margin=new Thickness(4,14,4,4) };
@@ -860,8 +861,10 @@ public sealed class SettingsDialog : AppDialog
         var wechat=DockOptions.Option("微信",s.AttachWeChat);
         var wecom=DockOptions.Option("企业微信",s.AttachWeCom);
         var ding=DockOptions.Option("钉钉",s.AttachDingTalk);
-        attach.Children.Add(wechat); attach.Children.Add(wecom); attach.Children.Add(ding);
-        attach.Children.Add(Ui.Label("开启吸附后，切到勾选的软件时自动跟随。关闭吸附会保留软件选择。"));
+        attach.Children.Add(wechat);
+        if (!AppEdition.WeChatOnly) { attach.Children.Add(wecom); attach.Children.Add(ding); }
+        attach.Children.Add(Ui.Label(AppEdition.WeChatOnly ? "仅支持个人微信。开启自动跟随并勾选微信后，切到微信主窗口即可吸附。"
+            : "开启吸附后，切到勾选的软件时自动跟随。关闭吸附会保留软件选择。"));
         if (importText!=null || restore!=null)
         {
             var p=Page("导入数据");
@@ -898,6 +901,7 @@ public sealed class SettingsDialog : AppDialog
         var about=Page("关于");
         about.Children.Add(Ui.Label("回复小精灵"));
         about.Children.Add(Ui.Label(MainWindow.TrayVersionLabel));
+        if (AppEdition.WeChatOnly) about.Children.Add(Ui.Label("个人微信专用版"));
         var open=Ui.Button("打开资料保存位置",()=>{
             try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(store.Root){UseShellExecute=true}); }
             catch(Exception ex){Ui.Error(this,ex);}
@@ -946,7 +950,7 @@ public sealed class SettingsDialog : AppDialog
                         d.Settings.ExplicitFontSize = true;
                     }
                     if (theme.SelectedItem is ThemeOption option) d.Settings.Theme=option.Id;
-                    d.Settings.DirectSend=send.IsChecked==true;
+                    d.Settings.DirectSend=!AppEdition.WeChatOnly && send.IsChecked==true;
                     d.Settings.SendToWeChatSelf=false;
                     d.Settings.AllowVerifiedWeChatDirectSend=verifiedWeChatAvailable && weChatSend.IsChecked==true;
                     d.Settings.DoubleClickAction=click.SelectedIndex>=0 ? clickValues[click.SelectedIndex] : "preview";
@@ -991,6 +995,25 @@ public sealed class SettingsDialog : AppDialog
                 finally { prompting=false; }
             }));
         };
+        if (checkForUpdates != null)
+        {
+            // Checking never closes Settings or counts as saving. A restart must not
+            // discard pending edits or implicitly enable an unsaved consent option.
+            object Snapshot() => new {
+                click.SelectedIndex, local=send.IsChecked, verified=weChatSend.IsChecked,
+                shortcut=arrowShortcut.SelectedIndex, arrowReplace=arrowReplace.IsChecked, arrowCopy=arrowCopy.IsChecked,
+                clipboard=replace.IsChecked, sameApp=replaceWeChat.IsChecked, theme=CurrentTheme(),
+                font=font.SelectedItem, search=showSearch.IsChecked, railHeight.Value, side=side.SelectedIndex,
+                master=follow.IsChecked, wechat=wechat.IsChecked, wecom=wecom.IsChecked, ding=ding.IsChecked,
+                toggleKey=toggle.Text, searchKey=search.Text
+            };
+            var original = Snapshot();
+            footer.Children.Add(Ui.Button("检查更新",() => {
+                if (!checkForUpdates(this,!original.Equals(Snapshot()))) return;
+                allowClose=true;
+                DialogResult=false;
+            }));
+        }
         footer.Children.Add(Ui.Button("取消",Close));
         footer.Children.Add(Ui.Button("保存设置",SaveAndClose,true));
         ShowPage(buttons.ContainsKey(initialPage)?initialPage:"常用设置");

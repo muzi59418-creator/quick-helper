@@ -238,7 +238,7 @@ internal sealed partial class WeChatDraftQa : IDisposable,IListDraftGuard
         preview && width is >= 791 and <= 793 && height is >= 943 and <= 945
             ? 109 + (height - 944) : null;
 
-    internal static bool Supported(TargetWindow? w) => w != null &&
+    internal static bool Supported(TargetWindow? w) => w != null && DesktopLink.EditionAllows(w) &&
         (w.AppName == "微信" && string.Equals(w.ProcessName,"Weixin",StringComparison.OrdinalIgnoreCase) ||
          w.AppName == "企业微信" && string.Equals(w.ProcessName,"WXWork",StringComparison.OrdinalIgnoreCase));
     public string AppLabel => enterprise ? "企微" : "微信";

@@ -670,7 +670,13 @@ public static class SelfTests
         Test("CSV 引号换行和中文解析", () => { var rows = CsvTransfer.Parse("标题,正文\r\n\"问候,朋友\",\"第一行\n第二行\"\r\n"); Assert(rows[1][0] == "问候,朋友" && rows[1][1] == "第一行\n第二行"); Throws(() => CsvTransfer.Parse("\"未闭合")); });
         Test("CSV 预览跳过重复和空内容，导入持久保存", () => { var csv = "标题,正文,分类,标签\n新标题,新内容,导入分类,导入标签\n新标题,新内容,导入分类,导入标签\n空内容,,,"; var preview = CsvTransfer.Preview(csv,store); Assert(preview.Rows.Count == 1 && preview.Duplicates == 1 && preview.Empty == 1); CsvTransfer.Import(preview,store); Assert(new LibraryStore(store.Root).Query("all","all","导入标签").Count() == 1); Assert(CsvTransfer.Preview(csv,store).Duplicates == 2); });
         Test("CSV 导出防公式执行并保留换行", () => { store.Change(d => d.Entries.Add(new Entry { Title = "=1+1", CategoryId = d.Categories[0].Id, Parts = new() { new ContentPart { Text = "@formula\n下一行" } } })); var csv = CsvTransfer.Export(store); Assert(csv.Contains("'=1+1") && csv.Contains("'@formula")); Assert(CsvTransfer.Parse(csv).Count > 1); });
-        Test("快捷键格式与目标软件识别", () => { Assert(DesktopLink.ParseHotkey("Ctrl+Alt+K",out var m,out var k) && k == 75 && (m & 3) == 3); Assert(!DesktopLink.ParseHotkey("K",out _,out _)); Assert(!DesktopLink.ParseHotkey("Ctrl+Alt+KK",out _,out _)); Assert(DesktopLink.Supported("Weixin") && DesktopLink.Supported("WXWork") && DesktopLink.Supported("DingTalk")); Assert(!DesktopLink.Supported("chrome")); });
+        Test("快捷键格式与目标软件识别", () => {
+            Assert(DesktopLink.ParseHotkey("Ctrl+Alt+K",out var m,out var k) && k == 75 && (m & 3) == 3);
+            Assert(!DesktopLink.ParseHotkey("K",out _,out _)); Assert(!DesktopLink.ParseHotkey("Ctrl+Alt+KK",out _,out _));
+            Assert(DesktopLink.Supported("Weixin") && DesktopLink.Supported("WeChat"));
+            Assert(DesktopLink.Supported("WXWork") == !AppEdition.WeChatOnly && DesktopLink.Supported("DingTalk") == !AppEdition.WeChatOnly);
+            Assert(!DesktopLink.Supported("chrome"));
+        });
         Test("旧版本恢复点保留", () => { Assert(File.Exists(store.DataFile + ".previous")); Assert(Directory.GetFiles(Path.Combine(store.Root,"recovery")).Length > 0); });
         Test("空分类资料库拒绝，不覆盖现有库", () => { var before = File.ReadAllText(store.DataFile); Throws(() => store.Change(d => { d.Entries.Clear(); d.Categories.Clear(); })); Assert(File.ReadAllText(store.DataFile) == before); });
         Test("重复备份可安全覆盖且不遗留写入文件", () => { store.Backup(backup); store.Backup(backup); Assert(store.InspectBackup(backup).Entries.Count == store.Data.Entries.Count); Assert(Directory.GetFiles(root,"*.writing").Length == 0); });
@@ -826,6 +832,7 @@ public static class SelfTests
         Test("主菜单精简，主题覆盖预览，菜单也可切换分组", () => SidebarChecks.GroupsAndMenus(root));
         Test("托盘图标资源及打开退出菜单（不注册到桌面）", () => SidebarChecks.Tray(root));
         Test("检查更新：预览版数值排序、正式通道、草稿过滤及禁止降级", UpdateChecks.Versions);
+        Test("安装与更新：微信专用标记、安装中保护及兼容握手", () => UpdateChecks.Edition(root));
         Test("检查更新：受限重定向、断网、取消和下载长度异常", UpdateChecks.Download);
         Test("检查更新：版本、校验值、路径、重复文件和夹带资料拦截", () => UpdateChecks.Package(root));
         Test("检查更新：话术、设置、回收站和附件可完整还原，缺附件停止", () => UpdateChecks.Backup(root));

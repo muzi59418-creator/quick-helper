@@ -14,21 +14,34 @@ public partial class MainWindow
     bool leavingAfterUpdate;
     void CheckForUpdates()
     {
-        if (tray == null || busy || modal || ActiveDialog != null) return;
+        if (tray == null || busy || modal || ActiveDialog != null || leavingAfterUpdate) return;
         ShowFromTray();
-        var dialog = new UpdateDialog(store) { Owner = this };
         modal = true;
+        try { ShowUpdateDialog(this,false); }
+        finally { modal = false; }
+        if (leavingAfterUpdate) Close();
+    }
+
+    bool ShowUpdateDialog(Window owner, bool pendingSettings)
+    {
+        if (busy || leavingAfterUpdate || PreviewClipboard.Active(handle))
+        {
+            ThemedPrompt.Notify(owner,"请等当前操作完成后，再检查更新。");
+            return false;
+        }
+        var dialog = new UpdateDialog(store,pendingSettings) { Owner = owner };
         DesktopLink.UnregisterHotKey(handle,1);
         DesktopLink.UnregisterHotKey(handle,2);
         try { leavingAfterUpdate = dialog.ShowDialog() == true; }
-        finally { modal = false; if (!leavingAfterUpdate) RegisterKeys(); }
-        if (leavingAfterUpdate) Close();
+        finally { if (!leavingAfterUpdate) RegisterKeys(); }
+        return leavingAfterUpdate;
     }
 }
 
 internal sealed class UpdateDialog : AppDialog
 {
     readonly LibraryStore store;
+    readonly bool pendingSettings;
     readonly TextBlock title = new() { FontSize = 19, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
     readonly TextBlock versions = Ui.Label("本机版本  " + MainWindow.TrayVersion);
     readonly TextBlock notes = Ui.Label("");
@@ -42,9 +55,10 @@ internal sealed class UpdateDialog : AppDialog
     HelperRelease? release;
     HelperVersion current;
 
-    public UpdateDialog(LibraryStore store) : base(store.Data.Settings.Theme)
+    public UpdateDialog(LibraryStore store, bool pendingSettings=false) : base(store.Data.Settings.Theme)
     {
         this.store = store;
+        this.pendingSettings = pendingSettings;
         Title = "检查更新";
         Width = 486; Height = 382; MinWidth = 420; MinHeight = 340;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -131,7 +145,13 @@ internal sealed class UpdateDialog : AppDialog
         title.Text = "发现新版本";
         release.RequireUpgrade(current);
         PortableUpdate.Inspect(Environment.ProcessPath!,store);
-        status.Text = $"完整包 {release.Size / 1048576.0:F1} MB。确认后将备份本机话术、图片、文件和设置至 UpdateBackups，再更新并重启。";
+        if (pendingSettings)
+        {
+            status.Text = "还有未保存的设置。请先返回保存或取消修改，再检查更新并安装。";
+            return;
+        }
+        status.Text = $"完整包 {release.Size / 1048576.0:F1} MB。确认后将备份本机话术、图片、文件和设置至 UpdateBackups，再更新并重启。"
+            + (AppEdition.WeChatOnly ? "保留个人微信专用模式。" : "");
         install.Visibility = Visibility.Visible;
     }
 

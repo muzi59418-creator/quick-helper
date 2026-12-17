@@ -75,7 +75,7 @@ public partial class MainWindow : Window
             enableArrowHandoff:()=>trialShortcut!=null || WeChatArrowTrial.Configured(store.Data.Settings.WeChatArrowShortcut)!=null); weChatQa.FreshComposer+=FreshComposerObserved; listDraft=weChatQa; QaTextButton.Visibility = enableWeChatQa ? Visibility.Visible : Visibility.Collapsed; ConfirmTrialChat.Visibility = (visibleDraftTrial && !portableWechatText) ? Visibility.Visible : Visibility.Collapsed; } };
         timer.Tick += Tick;
         dingIntentTimer.Tick += (_,_) => ObserveDingClick();
-        dingIntentTimer.Start();
+        if (!AppEdition.WeChatOnly) dingIntentTimer.Start();
         Loaded += RestoreWindowPosition;
         LocationChanged += (_, _) => RememberNormalPosition();
         Closing += (_, e) =>
@@ -566,6 +566,7 @@ public partial class MainWindow : Window
     }
     void Bind(TargetWindow t, bool keepVerifiedQa = false)
     {
+        if (!DesktopLink.EditionAllows(t)) return;
         if (!keepVerifiedQa && target != null && (target.Handle != t.Handle || target.ProcessId != t.ProcessId))
         { DraftTrace.Mark(DraftEvent.BindingDifferentDock); weChatQa?.Disarm(); qaGesture.Reset(); }
         if (target == null && DesktopLink.GetWindowRect(handle, out var freeBounds))
@@ -651,7 +652,7 @@ public partial class MainWindow : Window
         var chosen = target;
         if (!SupportsDraftConfirmation(chosen))
         {
-            Status("请先贴靠微信或企微，打开本人的文件传输助手。");
+            Status(AppEdition.WeChatOnly ? "请先贴靠微信，打开本人的文件传输助手。" : "请先贴靠微信或企微，打开本人的文件传输助手。");
             return;
         }
         busy = true;
@@ -1034,7 +1035,22 @@ public partial class MainWindow : Window
     void Settings_Click(object sender, RoutedEventArgs e) => OpenSettings();
     void OpenSettings(string initialPage="常用设置")
     {
-        modal = true; try { if (new SettingsDialog(store,()=>Guard(ImportTextTable),()=>Guard(ExportCsv),()=>Guard(Backup),()=>Guard(Restore),initialPage,()=>Guard(DownloadSpeechTemplate),personalWeChatDrafts:portableWechatText) { Owner = this }.ShowDialog() == true) { ThemeResources.ApplyMain(this, store.Data.Settings.Theme); SyncCategoryRail(); SyncContentTabs(); FontSize = store.Data.Settings.SidebarFontSize; ApplyDockSettings(); UpdateDensity(); UpdateSearchVisibility(); Preview(); Status("设置已保存。"); RegisterKeys(); } } finally { modal = false; }
+        if (busy || modal || leavingAfterUpdate) return;
+        modal = true;
+        try
+        {
+            var dialog = new SettingsDialog(store,()=>Guard(ImportTextTable),()=>Guard(ExportCsv),()=>Guard(Backup),
+                ()=>Guard(Restore),initialPage,()=>Guard(DownloadSpeechTemplate),personalWeChatDrafts:portableWechatText,
+                checkForUpdates:ShowUpdateDialog) { Owner = this };
+            if (dialog.ShowDialog() == true)
+            {
+                ThemeResources.ApplyMain(this, store.Data.Settings.Theme);
+                SyncCategoryRail(); SyncContentTabs(); FontSize = store.Data.Settings.SidebarFontSize;
+                ApplyDockSettings(); UpdateDensity(); UpdateSearchVisibility(); Preview(); Status("设置已保存。"); RegisterKeys();
+            }
+        }
+        finally { modal = false; }
+        if (leavingAfterUpdate) Close();
     }
     void RegisterKeys()
     {

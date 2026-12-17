@@ -123,7 +123,14 @@ public static class DesktopLink
         return DispatchPrefill(inputs);
     }
     public static string Label(string name) => name.ToLowerInvariant() switch { "weixin" or "wechat" => "微信", "wxwork" => "企业微信", "dingtalk" => "钉钉", _ => "其他窗口" };
-    public static bool Supported(string name) => Label(name) is "微信" or "企业微信" or "钉钉";
+    public static bool Supported(string name) => Label(name) switch
+    {
+        "微信" => true,
+        "企业微信" or "钉钉" => !AppEdition.WeChatOnly,
+        _ => false
+    };
+    internal static bool EditionAllows(TargetWindow t) => !AppEdition.WeChatOnly ||
+        (t.AppName == "微信" && Label(t.ProcessName) == "微信");
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd,uint command);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]
     static extern int GetClassName(IntPtr hwnd,StringBuilder name,int capacity);
@@ -236,7 +243,7 @@ public static class DesktopLink
                 using var p = Process.GetProcessById((int)pid); var name = p.ProcessName;
                 bool fixture = FindLocalTestWindow(h, (int)pid) != null;
                 if ((int)pid == Environment.ProcessId && !fixture) return true;
-                if (!all && !Supported(name) && !fixture) return true;
+                if (!Supported(name) && (AppEdition.WeChatOnly || (!all && !fixture))) return true;
                 GetWindowRect(h, out var r);
                 if (!IsIconic(h) && (r.Width < 250 || r.Height < 180)) return true;
                 var caption=DockCaption(h,pid,name);
@@ -249,7 +256,7 @@ public static class DesktopLink
     }
     public static bool Alive(TargetWindow t)
     {
-        if (!IsWindow(t.Handle)) return false;
+        if (!EditionAllows(t) || !IsWindow(t.Handle)) return false;
         GetWindowThreadProcessId(t.Handle, out var pid);
         // A cached handle/PID alone must not qualify a new viewer for input.
         return pid == t.ProcessId && (t.AppName!="微信" && Label(t.ProcessName)!="微信" || WeChatFrameCaption(t.Handle)!=null);
